@@ -63,6 +63,7 @@ public:
     int mnOrigN=-1;
     float mCompInfoWeight=0.5f;
     bool IsCompensated(size_t i) const { return mnOrigN>=0 && i>=static_cast<size_t>(mnOrigN); }
+    bool CanCreateTemporaryMapPoint(size_t i) const { return !IsDynamic(i) && !IsCompensated(i); }
     bool CanCreatePermanentMapPoint(size_t i) const { return !IsDynamic(i) && !IsCompensated(i); }
     float PoseInformationScale(size_t i) const { return IsCompensated(i)?mCompInfoWeight:1.0f; }
     bool IsDynamic(size_t i) const { return i < mvbDynamic.size() && mvbDynamic[i]; }

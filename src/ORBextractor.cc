@@ -1177,8 +1177,8 @@ namespace ORB_SLAM3
         plan.triggered=enabled && plan.ratio<=max_occlusion_ratio && (n_static<min_static || (plan.ratio>threshold && n_static<occ_static_threshold));
         plan.budget=std::max(0,target_static-n_static);
         plan.margin=mask_margin;
-        plan.ini=std::max(10,static_cast<int>(std::floor(ini*(1.0-plan.ratio))));
-        plan.min=std::max(5,static_cast<int>(std::floor(min*(1.0-plan.ratio))));
+        plan.ini=std::max(12,static_cast<int>(std::floor(ini*(1.0-plan.ratio))));
+        plan.min=std::max(7,static_cast<int>(std::floor(min*(1.0-plan.ratio))));
         return plan;
     }
 

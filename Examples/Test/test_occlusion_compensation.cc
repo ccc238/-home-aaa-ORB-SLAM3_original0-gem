@@ -21,10 +21,10 @@ int main() {
     mask.setTo(0);
     require(ORBextractor::PlanCompensation(mask,249,true,0.35,250,20,7).triggered,"Static count trigger");
     mask.setTo(255);p=ORBextractor::PlanCompensation(mask,0,true,0.35,250,20,7);
-    require(p.ratio==1 && p.ini==10 && p.min==5,"FAST floors 10/5");
+    require(p.ratio==1 && p.ini==12 && p.min==7,"FAST floors 12/7");
     mask.setTo(0);mask.colRange(0,192).setTo(255);
     p=ORBextractor::PlanCompensation(mask,0,true,0.35,250,20,7);
-    require(p.ini==14 && p.min==5,"FAST formula floor");
+    require(p.ini==14 && p.min==7,"FAST formula floor");
     require(p.budget==380 && p.margin==14,"380 target and fixed margin");
     mask.setTo(255);p=ORBextractor::PlanCompensation(mask,200,true,0.35,250,20,7);
     require(p.budget==180 && p.margin==14 && !p.triggered,"Extreme occlusion must abstain with margin unchanged");
@@ -50,7 +50,7 @@ int main() {
     extractor(gray,cv::Mat(),normal_after,desc_after,overlap);
     require(normal_before.size()==normal_after.size() && cv::norm(desc_before,desc_after,cv::NORM_INF)==0,"Normal extraction changed");
     for(size_t i=0;i<normal_before.size();++i) require(normal_before[i].pt==normal_after[i].pt,"Normal keypoint changed");
-    safe.setTo(0);extractor.ExtractCompensate(gray,safe,metric_depth,extra,desc,250,5,3);
+    safe.setTo(0);extractor.ExtractCompensate(gray,safe,metric_depth,extra,desc,250,12,7);
     require(extra.empty() && desc.empty(),"All-dynamic frame produced static features");
     cv::Mat narrow(gray.size(),CV_8U,cv::Scalar(255));narrow.colRange(300,310).setTo(0);
     auto extreme=ORBextractor::PlanCompensation(narrow,20,true,.35,250,20,7);
@@ -62,7 +62,7 @@ int main() {
     require(!ORBextractor::PlanCompensation(mask,200,true,.35,250,20,7).triggered,"Above .75 must not trigger");
     mask.setTo(0);mask.colRange(0,192).setTo(255);
     safe=ORBextractor::CompensationMask(mask,14);
-    extractor.ExtractCompensate(gray,safe,metric_depth,extra,desc,380,10,5);
+    extractor.ExtractCompensate(gray,safe,metric_depth,extra,desc,380,12,7);
     require(!extra.empty(),"Safe static region should compensate");
     for(const auto& key:extra) require(key.pt.x>=206 && key.octave<=1,"Fixed margin / low-level extraction");
     cv::Mat patch(9,9,CV_32F,cv::Scalar(2));
@@ -78,15 +78,15 @@ int main() {
     safe.setTo(255);metric_depth.setTo(std::numeric_limits<float>::quiet_NaN());
     metric_depth.colRange(0,160).setTo(.2f);metric_depth.colRange(480,640).setTo(6.f);
     metric_depth.colRange(160,320).setTo(.199f);metric_depth.colRange(320,400).setTo(6.01f);
-    extractor.ExtractCompensate(gray,safe,metric_depth,extra,desc,450,5,3);
-    require(!extra.empty() && extra.size()<=450,"Depth filtered 450 budget");
+    extractor.ExtractCompensate(gray,safe,metric_depth,extra,desc,380,12,7);
+    require(!extra.empty() && extra.size()<=380,"Depth filtered 380 budget");
     for(const auto& key:extra) {
         const float depth=metric_depth.at<float>(int(key.pt.y),int(key.pt.x));
         require(std::isfinite(depth) && depth>=.2f && depth<=6.f,"Invalid depth entered compensation");
     }
-    metric_depth.setTo(0);extractor.ExtractCompensate(gray,safe,metric_depth,extra,desc,450,5,3);
+    metric_depth.setTo(0);extractor.ExtractCompensate(gray,safe,metric_depth,extra,desc,380,12,7);
     require(extra.empty() && desc.empty(),"No-valid-depth frame produced additions");
-    std::cout<<"Tiered triggers, 380 target, FAST 10/5, depth continuity, fixed 14px margin, normal-path isolation PASS\n";
+    std::cout<<"Tiered triggers, 380 target, FAST 12/7, depth continuity, fixed 14px margin, normal-path isolation PASS\n";
     return 0;
  } catch(const std::exception& e) {std::cerr<<"FAIL: "<<e.what()<<'\n';return 1;}
 }

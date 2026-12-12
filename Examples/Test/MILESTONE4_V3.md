@@ -1,3 +1,5 @@
+Historical v3 at `e310eba`; current follow-up: [MILESTONE4_V4.md](MILESTONE4_V4.md). Check out the historical commit to reproduce its original script defaults.
+
 # Milestone 4 v3: frontend escort and permanent-map isolation
 
 Authority: root `orb_slam3公式.md` §2.4, updated before code. M3 filtering,

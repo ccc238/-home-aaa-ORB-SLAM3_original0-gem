@@ -44,7 +44,7 @@ int main() {
     for(int i=0;i<frame.N;++i) frame.mvbDynamic[i]=frame.mvKeys[i].pt.x<320;
     const int old_n=frame.N;
     const cv::Mat original_descriptors=frame.mDescriptors.clone();
-    const int added=frame.AppendStaticRGBDFeatures(gray,depth,10,3);
+    const int added=frame.AppendStaticRGBDFeatures(gray,depth,12,7);
     if(added<=0 || frame.N!=old_n+added || frame.mDescriptors.rows!=frame.N ||
        frame.mvKeysUn.size()!=size_t(frame.N) || frame.mvuRight.size()!=size_t(frame.N) ||
        frame.mvDepth.size()!=size_t(frame.N) || frame.mvbDynamic.size()!=size_t(frame.N) ||
@@ -85,6 +85,13 @@ int main() {
     frame.mvpMapPoints[old_n]=&permanent;
     KeyFrame retained(frame,&map,&database);
     if(retained.GetMapPoint(old_n)!=&permanent) throw std::runtime_error("Existing permanent escort match was discarded");
+    // The same production predicate gates UpdateLastFrame before depth sorting.
+    // Native valid features remain eligible; every appended index is excluded.
+    for(int i=0;i<frame.N;++i)
+        if(frame.CanCreateTemporaryMapPoint(i)!=(!frame.IsDynamic(i)&&i<old_n))
+            throw std::runtime_error("Temporary VO creation policy admitted compensation");
+    Frame legacy(frame);legacy.mnOrigN=-1;
+    if(!legacy.CanCreateTemporaryMapPoint(old_n)) throw std::runtime_error("Native temporary VO compatibility");
     frame.mvpMapPoints[old_n]=nullptr;
     // A biased compensated observation must influence the optimized pose less
     // at weight .5 than at weight 1, for both mono and virtual-stereo edges.

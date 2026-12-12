@@ -7,7 +7,7 @@ import numpy as np
 from PIL import Image
 project=Path(__file__).resolve().parents[1]
 p=argparse.ArgumentParser(description=__doc__)
-p.add_argument('--root',type=Path,default=project/'results/milestone4_v3')
+p.add_argument('--root',type=Path,default=project/'results/milestone4_v4')
 p.add_argument('--datasets',type=Path,default=Path('/home/aaa/Datasets'))
 p.add_argument('--evo',type=Path,default=Path('/home/aaa/.venvs/orbslam-evo/bin/evo_ape'))
 args=p.parse_args();root=args.root
@@ -24,8 +24,8 @@ for scene in scenes:
   episodes={str(state):sum(r['tracking_state']==str(state) and (i==0 or rows[i-1]['tracking_state']!=str(state)) for i,r in enumerate(rows)) for state in [3,4]}
   for r in rows:
    ratio=round(float(r['occlusion_ratio'])*640*480)/(640*480)
-   assert int(r['compensation_ini'])==max(10,math.floor(20*(1-ratio)))
-   assert int(r['compensation_min'])==max(5,math.floor(7*(1-ratio)))
+   assert int(r['compensation_ini'])==max(12,math.floor(20*(1-ratio)))
+   assert int(r['compensation_min'])==max(7,math.floor(7*(1-ratio)))
    assert int(r['static_after'])<=max(380,int(r['static_before']))
    assert int(r['compensation_budget'])==max(0,380-int(r['static_before']))
    assert int(r['compensation_margin'])==14

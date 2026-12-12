@@ -20,7 +20,7 @@ SCENES = {
 
 def main():
     p=argparse.ArgumentParser(description=__doc__)
-    p.add_argument('--output',type=Path,default=ROOT/'results/milestone4_v3')
+    p.add_argument('--output',type=Path,default=ROOT/'results/milestone4_v4')
     p.add_argument('--datasets',type=Path,default=Path('/home/aaa/Datasets'))
     p.add_argument('--scenes',nargs='+',choices=list(SCENES),default=list(SCENES))
     p.add_argument('--switches',nargs='+',type=int,choices=[0,1],default=[0,1])

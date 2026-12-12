@@ -11,7 +11,7 @@ from pathlib import Path
 
 ROOT=Path(__file__).resolve().parents[1]
 p=argparse.ArgumentParser(description=__doc__)
-p.add_argument('--output',type=Path,default=ROOT/'results/milestone4_v3')
+p.add_argument('--output',type=Path,default=ROOT/'results/milestone4_v4')
 p.add_argument('--sequence',type=Path,default=Path('/home/aaa/Datasets/BONN/rgbd_bonn_crowd'))
 a=p.parse_args();a.output.mkdir(parents=True,exist_ok=True)
 with tempfile.TemporaryDirectory(prefix='orb-m4-fixed-mask-') as temporary:

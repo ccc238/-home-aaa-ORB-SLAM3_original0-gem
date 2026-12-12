@@ -2890,7 +2890,7 @@ void Tracking::UpdateLastFrame()
     vDepthIdx.reserve(Nfeat);
     for(int i=0; i<Nfeat;i++)
     {
-        if(mLastFrame.IsDynamic(i)) continue;
+        if(!mLastFrame.CanCreateTemporaryMapPoint(i)) continue;
         float z = mLastFrame.mvDepth[i];
         if(z>0)
         {

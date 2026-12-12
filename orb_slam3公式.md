@@ -70,14 +70,14 @@ $$|\mathcal P_i|\ge8\quad\text{且}\quad\operatorname{median}_{k\in\mathcal P_i}
    $$\mathrm{trigger}=\mathrm{enabled}\land r_{\mathrm{occ}}\le r_{\max}\land\big[N_{\mathrm{static}}<N_{\min}\lor(r_{\mathrm{occ}}>\theta_{\mathrm{occ}}\land N_{\mathrm{static}}<N_{\mathrm{occ}})\big].$$
    默认 `EnableOcclusionComp=0`、`MaxCompOcclusionRatio=0.75`、`MinStaticFeatures=250`、`OcclusionRatioTh=0.35`、`OccTriggerStaticTh=350`。静态点数取动态过滤后、追加前的原生静态候选数；极端遮挡交由原生重定位处理。
 2. **FAST 阈值与预算**：
-   $$\mathrm{th}_{\mathrm{ini}}'=\max(10,\lfloor\mathrm{iniThFAST}(1-r_{\mathrm{occ}})\rfloor),\quad\mathrm{th}_{\min}'=\max(5,\lfloor\mathrm{minThFAST}(1-r_{\mathrm{occ}})\rfloor).$$
+   $$\mathrm{th}_{\mathrm{ini}}'=\max(12,\lfloor\mathrm{iniThFAST}(1-r_{\mathrm{occ}})\rfloor),\quad\mathrm{th}_{\min}'=\max(7,\lfloor\mathrm{minThFAST}(1-r_{\mathrm{occ}})\rfloor).$$
    `CompTargetStatic=380`，仅追加至多 $\max(0,380-N_{\mathrm{static}})$ 个点；仅在金字塔 level 0、1 四叉树均匀分配高响应点，正常提取参数不变，未触发不额外提取。
 3. **掩码和深度连续性**：对 $\sim\texttt{mFinalDynMask}$ 在原图固定腐蚀 `CompMaskMargin=14` 像素，无遮挡率清零边距例外。候选中心（包括深度截断取整及掩码四舍五入像素）必须安全。深度为已除以 5000 的米制注册深度，中心有限且在 $[0.2,6.0]\mathrm m$；中心 5×5 邻域至少 20/25 个有限有效深度，且
    $$\max D_{\mathrm{valid}}-\min D_{\mathrm{valid}}\le0.15\mathrm m.$$
    不足有效样本或深度跳变的点在四叉树分配之前剔除。
 4. **前端与 LocalBA 观测降权**：`Frame.mnOrigN` 及其复制到 KeyFrame 的同名边界记录追加前原生点总数；$i\ge\texttt{mnOrigN}$ 为补偿点。`CompInfoWeight=0.5` 同步传入 KeyFrame，PoseOptimization 和 LocalBundleAdjustment 的单目/立体/右目观测统一使用
    $$\Omega_i'=\begin{cases}\Omega_i&i<\texttt{mnOrigN},\\w_{\mathrm{comp}}\Omega_i&i\ge\texttt{mnOrigN}.\end{cases}$$
-5. **永久地图隔离**：补偿点允许匹配已有永久 MapPoint，允许 UpdateLastFrame 创建临时 VO 点；禁止补偿点创建新的永久 MapPoint（含 RGB-D 初始化及 CreateNewKeyFrame），KeyFrame BoW 排除所有补偿描述子并保留原始索引。已有永久点的补偿观测进入 LocalBA 时按上一式降权。M3 坐标变换、残差、stride=5、深度生长及阈值均不变。
+5. **永久地图隔离**：补偿点仅允许匹配、重观测已有的永久静态 MapPoint；禁止 UpdateLastFrame 为补偿索引创建临时 VO MapPoint，禁止补偿点创建新的永久 MapPoint（含 RGB-D 初始化及 CreateNewKeyFrame），KeyFrame BoW 排除所有补偿描述子并保留原始索引。已有永久点的补偿观测进入 LocalBA 时按上一式降权。M3 坐标变换、残差、stride=5、深度生长及阈值均不变。
 
 ---
 
