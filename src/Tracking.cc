@@ -75,6 +75,10 @@ Tracking::Tracking(System *pSys, ORBVocabulary* pVoc, FrameDrawer *pFrameDrawer,
     if(!dynamicSettings["Dynamic.OcclusionRatioTh"].empty()) mOcclusionRatioTh=(double)dynamicSettings["Dynamic.OcclusionRatioTh"];
     if(!std::isfinite(mOcclusionRatioTh)||mOcclusionRatioTh<0||mOcclusionRatioTh>1)
         throw std::invalid_argument("Invalid Dynamic.OcclusionRatioTh");
+    if(!dynamicSettings["Dynamic.MaxCompOcclusionRatio"].empty())
+        mMaxCompOcclusionRatio=(double)dynamicSettings["Dynamic.MaxCompOcclusionRatio"];
+    if(!std::isfinite(mMaxCompOcclusionRatio)||mMaxCompOcclusionRatio<0||mMaxCompOcclusionRatio>1)
+        throw std::invalid_argument("Invalid Dynamic.MaxCompOcclusionRatio");
     readPositiveInt("Dynamic.MinStaticFeatures",mMinStaticFeatures);
     readPositiveInt("Dynamic.OccTriggerStaticTh",mOccTriggerStaticTh);
     readPositiveInt("Dynamic.CompTargetStatic",mCompTargetStatic);
@@ -1854,7 +1858,7 @@ void Tracking::Track()
         const auto plan=ORBextractor::PlanCompensation(mCurrentFrame.mFinalDynMask,n_static,
             mbOcclusionComp,mOcclusionRatioTh,mMinStaticFeatures,
             mpORBextractorLeft->GetIniFAST(),mpORBextractorLeft->GetMinFAST(),
-            mOccTriggerStaticTh,mCompTargetStatic,mCompMaskMargin);
+            mOccTriggerStaticTh,mCompTargetStatic,mCompMaskMargin,mMaxCompOcclusionRatio);
         mCurrentFrame.mCompInfoWeight=mCompInfoWeight;
         mDynamicResult.compensation_budget=plan.budget;
         mDynamicResult.compensation_margin=plan.margin;
@@ -2464,7 +2468,7 @@ void Tracking::StereoInitialization()
         if(!mpCamera2){
             for(int i=0; i<mCurrentFrame.N;i++)
             {
-                if(mCurrentFrame.IsDynamic(i)) continue;
+                if(!mCurrentFrame.CanCreatePermanentMapPoint(i)) continue;
                 float z = mCurrentFrame.mvDepth[i];
                 if(z>0)
                 {
@@ -3359,7 +3363,7 @@ void Tracking::CreateNewKeyFrame()
         vDepthIdx.reserve(mCurrentFrame.N);
         for(int i=0; i<N; i++)
         {
-            if(mCurrentFrame.IsDynamic(i)) continue;
+            if(!mCurrentFrame.CanCreatePermanentMapPoint(i)) continue;
             float z = mCurrentFrame.mvDepth[i];
             if(z>0)
             {

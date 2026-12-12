@@ -62,7 +62,14 @@ KeyFrame::KeyFrame(Frame &F, Map *pMap, KeyFrameDatabase *pKFDB):
     mvLeftToRightMatch(F.mvLeftToRightMatch),mvRightToLeftMatch(F.mvRightToLeftMatch), mTlr(F.GetRelativePoseTlr()),
     mvKeysRight(F.mvKeysRight), NLeft(F.Nleft), NRight(F.Nright), mTrl(F.GetRelativePoseTrl()), mnNumberOfOpt(0), mbHasVelocity(false)
 {
+    mnOrigN=F.mnOrigN;mCompInfoWeight=F.mCompInfoWeight;
+    // Frame BoW may contain escort features; always rebuild the KeyFrame BoW.
+    if(mnOrigN>=0 && mnOrigN<N) { mBowVec.clear();mFeatVec.clear(); }
     mvbDynamic = F.mvbDynamic;
+    // Temporary VO points must not acquire their first permanent observation here.
+    for(size_t i=0;i<mvpMapPoints.size();++i)
+        if(IsCompensated(i) && mvpMapPoints[i] && mvpMapPoints[i]->Observations()<1)
+            mvpMapPoints[i]=nullptr;
     for(size_t i=0;i<mvpMapPoints.size();++i) if(IsDynamic(i)) mvpMapPoints[i]=nullptr;
     for (const auto& object : F.mvSegObjects) {
         if (!object.is_prior_dynamic) {
@@ -108,8 +115,8 @@ void KeyFrame::ComputeBoW()
 {
     if(mBowVec.empty() || mFeatVec.empty())
     {
-        if (!mvbDynamic.empty()) {
-            ComputeStaticBoW(mpORBvocabulary,mDescriptors,mvbDynamic,mBowVec,mFeatVec);
+        if (!mvbDynamic.empty() || (mnOrigN>=0 && mnOrigN<N)) {
+            ComputeStaticBoW(mpORBvocabulary,mDescriptors,mvbDynamic,mBowVec,mFeatVec,mnOrigN);
             return;
         }
         vector<cv::Mat> vCurrentDesc = Converter::toDescriptorVector(mDescriptors);

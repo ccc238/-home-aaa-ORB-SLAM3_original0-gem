@@ -66,7 +66,9 @@ public:
     };
     static CompensationPlan PlanCompensation(const cv::Mat& dynamic_mask, int n_static,
         bool enabled, double ratio_threshold, int min_static, int ini, int min,
-        int occ_static_threshold=400, int target_static=450, int mask_margin=6);
+        int occ_static_threshold=350, int target_static=380, int mask_margin=14,
+        double max_occlusion_ratio=0.75);
+    static bool CompensationDepthSafe(const cv::Mat& depth, int x, int y);
     static cv::Mat CompensationMask(const cv::Mat& dynamic_mask, int margin);
     void ExtractCompensate(cv::InputArray image, const cv::Mat& static_mask, const cv::Mat& metric_depth,
         std::vector<cv::KeyPoint>& keypoints, cv::OutputArray descriptors,

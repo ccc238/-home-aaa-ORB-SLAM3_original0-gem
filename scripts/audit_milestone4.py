@@ -7,7 +7,7 @@ import numpy as np
 from PIL import Image
 project=Path(__file__).resolve().parents[1]
 p=argparse.ArgumentParser(description=__doc__)
-p.add_argument('--root',type=Path,default=project/'results/milestone4_revision')
+p.add_argument('--root',type=Path,default=project/'results/milestone4_v3')
 p.add_argument('--datasets',type=Path,default=Path('/home/aaa/Datasets'))
 p.add_argument('--evo',type=Path,default=Path('/home/aaa/.venvs/orbslam-evo/bin/evo_ape'))
 args=p.parse_args();root=args.root
@@ -24,23 +24,36 @@ for scene in scenes:
   episodes={str(state):sum(r['tracking_state']==str(state) and (i==0 or rows[i-1]['tracking_state']!=str(state)) for i,r in enumerate(rows)) for state in [3,4]}
   for r in rows:
    ratio=round(float(r['occlusion_ratio'])*640*480)/(640*480)
-   assert int(r['compensation_ini'])==max(5,math.floor(20*(1-ratio)))
-   assert int(r['compensation_min'])==max(3,math.floor(7*(1-ratio)))
-   assert int(r['static_after'])<=max(450,int(r['static_before']))
-   assert int(r['compensation_budget'])==max(0,450-int(r['static_before']))
-   assert int(r['compensation_margin'])==(0 if ratio>.70 else 6)
+   assert int(r['compensation_ini'])==max(10,math.floor(20*(1-ratio)))
+   assert int(r['compensation_min'])==max(5,math.floor(7*(1-ratio)))
+   assert int(r['static_after'])<=max(380,int(r['static_before']))
+   assert int(r['compensation_budget'])==max(0,380-int(r['static_before']))
+   assert int(r['compensation_margin'])==14
    assert float(r['compensation_weight'])==.5
-  count=0;tracked=0
+  count=0;tracked=0;min_margin=float("inf");depth_checked=0
   for p in d.glob('features_*.csv'):
    idx=p.stem.split('_')[-1];mask=np.asarray(Image.open(d/f'final_mask_{idx}.png'))
+   # Check original-scale safety distance and raw registered 5x5 depths.
+   from scipy.ndimage import distance_transform_edt
+   distance=distance_transform_edt(mask==0)
+   dataset=args.datasets/('BONN' if scene.startswith('bonn') else 'TUM')/({'bonn_balloon':'rgbd_bonn_balloon','bonn_crowd':'rgbd_bonn_crowd','walking_xyz':'rgbd_dataset_freiburg3_walking_xyz','walking_halfsphere':'rgbd_dataset_freiburg3_walking_halfsphere'}[scene])
+   association=dataset/('associations.txt' if scene.startswith('bonn') else 'associate.txt')
+   if not association.exists():association=root/(scene+'_associations.txt')
+   pairs=[line.split() for line in association.read_text().splitlines() if line.strip() and not line.startswith('#')]
+   depth=np.asarray(Image.open(dataset/pairs[int(idx)][3]),dtype=np.float32)/5000.
    for r in csv.DictReader(p.open()):
     if r['compensated']=='1':
      x=round(float(r['raw_u']));y=round(float(r['raw_v']))
      assert r['dynamic']=='0' and mask[y,x]==0,(name,idx,r)
      assert .2<=float(r['depth_m'])<=6 and float(r['pose_info_weight'])==.5,(name,idx,r)
      assert int(r['index'])>=int(rows[int(idx)]['original_features'])
-     count+=1;tracked+=int(r['has_mappoint'])
-  audit['runs'][name]={'frames':len(rows),'state_episodes':episodes,'saved_added_point_observations_checked':count,'saved_added_observations_with_mappoint':tracked}
+     min_margin=min(min_margin,float(distance[y,x]))
+     assert distance[y,x]>=13.5,(name,idx,"margin14",r)
+     x0=int(float(r['raw_u']));y0=int(float(r['raw_v']))
+     patch=depth[y0-2:y0+3,x0-2:x0+3];valid=patch[np.isfinite(patch)&(patch>=.2)&(patch<=6)]
+     assert len(valid)>=20 and float(valid.max()-valid.min())<=.15001,(name,idx,"depth continuity",r)
+     depth_checked+=1;count+=1;tracked+=int(r['has_mappoint'])
+  audit['runs'][name]={'minimum_saved_compensation_distance_to_dynamic_px':min_margin if count else None,'depth_patches_checked':depth_checked,'frames':len(rows),'state_episodes':episodes,'saved_added_point_observations_checked':count,'saved_added_observations_with_mappoint':tracked}
  off={line.split()[0]:line for line in (root/(scene+'_off')/'CameraTrajectory.txt').read_text().splitlines() if line.strip() and not line.startswith('#')}
  on={line.split()[0]:line for line in (root/(scene+'_on')/'CameraTrajectory.txt').read_text().splitlines() if line.strip() and not line.startswith('#')}
  common=sorted(off.keys()&on.keys(),key=float)

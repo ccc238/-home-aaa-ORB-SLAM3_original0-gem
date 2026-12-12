@@ -1169,17 +1169,32 @@ namespace ORB_SLAM3
 
     ORBextractor::CompensationPlan ORBextractor::PlanCompensation(
         const cv::Mat& mask, int n_static, bool enabled, double threshold,
-        int min_static, int ini, int min, int occ_static_threshold, int target_static, int mask_margin)
+        int min_static, int ini, int min, int occ_static_threshold, int target_static, int mask_margin, double max_occlusion_ratio)
     {
         CV_Assert(mask.empty() || mask.type()==CV_8UC1);
         CompensationPlan plan;
         plan.ratio=mask.empty()?0.0:double(cv::countNonZero(mask))/double(mask.total());
-        plan.triggered=enabled && (n_static<min_static || (plan.ratio>threshold && n_static<occ_static_threshold));
+        plan.triggered=enabled && plan.ratio<=max_occlusion_ratio && (n_static<min_static || (plan.ratio>threshold && n_static<occ_static_threshold));
         plan.budget=std::max(0,target_static-n_static);
-        plan.margin=plan.ratio>0.70?0:mask_margin;
-        plan.ini=std::max(5,static_cast<int>(std::floor(ini*(1.0-plan.ratio))));
-        plan.min=std::max(3,static_cast<int>(std::floor(min*(1.0-plan.ratio))));
+        plan.margin=mask_margin;
+        plan.ini=std::max(10,static_cast<int>(std::floor(ini*(1.0-plan.ratio))));
+        plan.min=std::max(5,static_cast<int>(std::floor(min*(1.0-plan.ratio))));
         return plan;
+    }
+
+    bool ORBextractor::CompensationDepthSafe(const cv::Mat& depth, int x, int y)
+    {
+        if(x<2 || y<2 || x>=depth.cols-2 || y>=depth.rows-2) return false;
+        const float center=depth.at<float>(y,x);
+        if(!std::isfinite(center) || center<0.2f || center>6.0f) return false;
+        int count=0;float lo=6.f,hi=.2f;
+        for(int dy=-2;dy<=2;++dy) for(int dx=-2;dx<=2;++dx) {
+            const float d=depth.at<float>(y+dy,x+dx);
+            if(std::isfinite(d) && d>=.2f && d<=6.f) {
+                ++count;lo=std::min(lo,d);hi=std::max(hi,d);
+            }
+        }
+        return count>=20 && hi<=lo+.15f;
     }
 
     cv::Mat ORBextractor::CompensationMask(const cv::Mat& dynamic_mask, int margin)
@@ -1203,17 +1218,17 @@ namespace ORB_SLAM3
         for(const auto& key:existing) cv::circle(available,key.pt,5,cv::Scalar(0),-1);
         // Separate path: normal extractor thresholds and feature budgets are immutable.
         ComputePyramid(image);
-        const double weight=1.0/mvScaleFactor.back();
+        const int compLevels=std::min(2,nlevels);
+        const double weight=1.0/mvScaleFactor[compLevels-1];
         const double first=target*(1.0-1.0/scaleFactor)/(1.0-weight/scaleFactor);
         int assigned=0;
-        for(int level=0;level<nlevels;++level) {
-            const int budget=level==nlevels-1?std::max(0,target-assigned):
+        for(int level=0;level<compLevels;++level) {
+            const int budget=level==compLevels-1?std::max(0,target-assigned):
                 std::min(target-assigned,cvRound(first*mvInvScaleFactor[level]));
             assigned+=budget;
             if(budget<=0) continue;
             const auto& pyramid=mvImagePyramid[level];
             // Margin has already been applied once at original image scale.
-            // Extreme occlusion uses only the final-mask center test (margin zero).
             cv::Mat safe;
             cv::resize(mask,safe,pyramid.size(),0,0,cv::INTER_AREA);
             const int border=EDGE_THRESHOLD;
@@ -1235,8 +1250,7 @@ namespace ORB_SLAM3
                         return px<0 || py<0 || px>=mask.cols || py>=mask.rows ||
                             mask.at<uchar>(py,px)!=255 || mask.at<uchar>(dy,dx)!=255 ||
                             available.at<uchar>(py,px)==0 ||
-                            !std::isfinite(depth.at<float>(dy,dx)) ||
-                            depth.at<float>(dy,dx)<0.2f || depth.at<float>(dy,dx)>6.0f;
+                            !CompensationDepthSafe(depth,dx,dy);
                     }),points.end());
                 };
                 collect(ini);

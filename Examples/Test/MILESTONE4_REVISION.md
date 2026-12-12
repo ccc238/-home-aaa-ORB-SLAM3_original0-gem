@@ -1,3 +1,5 @@
+Historical revision at commit `11662b8`. Current v3: [MILESTONE4_V3.md](MILESTONE4_V3.md). To reproduce this historical revision, check out its commit; current script defaults point to v3.
+
 # Milestone 4 revision: controlled RGB-D compensation
 
 Authority: `orb_slam3公式.md` §2.4, updated before implementation. Original M4

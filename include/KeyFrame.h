@@ -58,6 +58,7 @@ class KeyFrame
     void serialize(Archive& ar, const unsigned int version)
     {
         ar & mnId;
+        if(version>=2) { ar & mnOrigN; ar & mCompInfoWeight; }
         ar & const_cast<long unsigned int&>(mnFrameId);
         ar & const_cast<double&>(mTimeStamp);
         // Grid
@@ -311,9 +312,13 @@ public:
 public:
 
     // Phase 3 interface: owned static-instance snapshots, immutable after publication.
-    // Runtime metadata; deliberately does not change the existing Atlas archive format.
+    // Static-instance snapshots remain runtime metadata; compensation boundary/weight persist in archive v2.
     std::vector<SegObject> mvStaticObjects;
     std::vector<bool> mvbDynamic;
+    int mnOrigN=-1;
+    float mCompInfoWeight=.5f;
+    bool IsCompensated(size_t i) const { return mnOrigN>=0 && i>=static_cast<size_t>(mnOrigN); }
+    float PoseInformationScale(size_t i) const { return IsCompensated(i)?mCompInfoWeight:1.f; }
     bool IsDynamic(size_t i) const { return i < mvbDynamic.size() && mvbDynamic[i]; }
 
     static long unsigned int nNextId;
@@ -549,5 +554,5 @@ public:
 
 } //namespace ORB_SLAM
 
-BOOST_CLASS_VERSION(ORB_SLAM3::KeyFrame, 1)
+BOOST_CLASS_VERSION(ORB_SLAM3::KeyFrame, 2)
 #endif // KEYFRAME_H

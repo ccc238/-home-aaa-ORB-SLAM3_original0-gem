@@ -11,7 +11,7 @@ from pathlib import Path
 
 ROOT=Path(__file__).resolve().parents[1]
 p=argparse.ArgumentParser(description=__doc__)
-p.add_argument('--output',type=Path,default=ROOT/'results/milestone4_revision')
+p.add_argument('--output',type=Path,default=ROOT/'results/milestone4_v3')
 p.add_argument('--sequence',type=Path,default=Path('/home/aaa/Datasets/BONN/rgbd_bonn_crowd'))
 a=p.parse_args();a.output.mkdir(parents=True,exist_ok=True)
 with tempfile.TemporaryDirectory(prefix='orb-m4-fixed-mask-') as temporary:
@@ -64,7 +64,7 @@ int main(int argc,char** argv) {
     auto plan=extractor.PlanCompensation(mask,existing.size(),true,.35,250,20,7);
     cv::Mat safe=extractor.CompensationMask(mask,plan.margin),descriptors;
     std::vector<cv::KeyPoint> extra;
-    extractor.ExtractCompensate(gray,safe,depth,extra,descriptors,plan.budget,plan.ini,plan.min,existing);
+    if(plan.triggered) extractor.ExtractCompensate(gray,safe,depth,extra,descriptors,plan.budget,plan.ini,plan.min,existing);
     cv::Mat tint=bgr.clone(),visual;
     tint.setTo(cv::Scalar(0,0,255),mask);cv::addWeighted(bgr,.55,tint,.45,0,visual);
     for(const auto& key:existing) cv::circle(visual,key.pt,1,cv::Scalar(0,255,0),-1);

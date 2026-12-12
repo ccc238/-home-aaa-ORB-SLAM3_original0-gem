@@ -1,6 +1,9 @@
 #include "Frame.h"
 #include "Optimizer.h"
 #include "StaticBoW.h"
+#include "KeyFrame.h"
+#include "KeyFrameDatabase.h"
+#include "Map.h"
 #include "CameraModels/Pinhole.h"
 #include <iostream>
 #include <stdexcept>
@@ -64,6 +67,25 @@ int main() {
     frame.ComputeBoW();
     for(const auto& node:frame.mFeatVec) for(unsigned int index:node.second)
         if(index>=unsigned(frame.N)||frame.IsDynamic(index)) throw std::runtime_error("Appended BoW invalid");
+    // Construct the real KeyFrame from a Frame whose BoW already includes extras.
+    Map map;KeyFrameDatabase database(vocabulary);
+    MapPoint temporary;
+    frame.mvpMapPoints[old_n]=&temporary;
+    KeyFrame keyframe(frame,&map,&database);keyframe.ComputeBoW();
+    if(keyframe.GetMapPoint(old_n)!=nullptr) throw std::runtime_error("Temporary escort point leaked into KeyFrame");
+    if(keyframe.mnOrigN!=old_n || keyframe.PoseInformationScale(old_n)!=.5f ||
+       keyframe.PoseInformationScale(old_n-1)!=1) throw std::runtime_error("LocalBA compensation metadata lost");
+    for(const auto& node:keyframe.mFeatVec) for(unsigned index:node.second)
+        if(index>=unsigned(old_n)||keyframe.IsDynamic(index)) throw std::runtime_error("Compensation entered KeyFrame BoW");
+    for(int i=0;i<frame.N;++i)
+        if(frame.CanCreatePermanentMapPoint(i)!=(!frame.IsDynamic(i)&&i<old_n))
+            throw std::runtime_error("Permanent MapPoint creation policy");
+    MapPoint permanent(Eigen::Vector3f(0,0,2),&keyframe,&map);
+    permanent.AddObservation(&keyframe,1);
+    frame.mvpMapPoints[old_n]=&permanent;
+    KeyFrame retained(frame,&map,&database);
+    if(retained.GetMapPoint(old_n)!=&permanent) throw std::runtime_error("Existing permanent escort match was discarded");
+    frame.mvpMapPoints[old_n]=nullptr;
     // A biased compensated observation must influence the optimized pose less
     // at weight .5 than at weight 1, for both mono and virtual-stereo edges.
     for(bool stereo : {false,true}) {
@@ -89,6 +111,42 @@ int main() {
         };
         const float unweighted=solve(1),weighted=solve(.5f);
         if(!(unweighted>.5f && weighted<.9f*unweighted)) throw std::runtime_error("Pose optimizer failed to downweight compensated edges");
+    }
+    // Exercise real LocalBA edges: biased escort observations must have less
+    // influence at .5 than at 1, including both mono and stereo edge branches.
+    for(bool stereo : {false,true}) {
+        auto solveBA=[&](float weight) {
+            Map localMap;KeyFrameDatabase db(vocabulary);
+            Frame base(frame);base.N=40;base.mnOrigN=40;base.mvbDynamic.assign(40,false);
+            base.mvpMapPoints.assign(40,nullptr);base.mvKeysUn.resize(40);base.mvKeys.resize(40);
+            base.mvuRight.resize(40);base.mvDepth.assign(40,2.f);base.SetPose(Sophus::SE3f());
+            std::vector<Eigen::Vector3f> xyz;
+            for(int i=0;i<40;++i) {
+                const float z=2.f+.15f*(i%3);
+                xyz.emplace_back((i%8-3.5f)*.16f,(i/8-2.f)*.16f,z);
+                const float u=500*xyz.back().x()/z+320,v=500*xyz.back().y()/z+240;
+                base.mvKeysUn[i]=base.mvKeys[i]=cv::KeyPoint(u,v,8);
+                base.mvuRight[i]=u-40/z; // Stereo anchor fixes monocular scale.
+            }
+            KeyFrame anchor(base,&localMap,&db);localMap.SetInitKFid(anchor.mnId);
+            Frame biased(base);biased.mnOrigN=20;biased.mCompInfoWeight=weight;
+            if(!stereo) biased.mvuRight.assign(40,-1);
+            for(int i=20;i<40;++i) {biased.mvKeysUn[i].pt.x+=1; if(stereo) biased.mvuRight[i]+=1;}
+            KeyFrame current(biased,&localMap,&db);current.AddConnection(&anchor,40);
+            std::vector<std::unique_ptr<MapPoint>> points;
+            for(int i=0;i<40;++i) {
+                points.emplace_back(new MapPoint(xyz[i],&anchor,&localMap));
+                auto* point=points.back().get();point->AddObservation(&anchor,i);point->AddObservation(&current,i);
+                anchor.AddMapPoint(point,i);current.AddMapPoint(point,i);
+            }
+            int fixed=0,opt=0,nmp=0,edges=0;
+            Optimizer::LocalBundleAdjustment(&current,nullptr,&localMap,fixed,opt,nmp,edges);
+            if(fixed!=1 || edges!=80) throw std::runtime_error("LocalBA graph not exercised");
+            const auto point=current.GetPose()*Eigen::Vector3f(0,0,2.5f);
+            return std::abs(500*point.x()/point.z());
+        };
+        const float full=solveBA(1),half=solveBA(.5f);
+        if(!(full>.1f && half<.95f*full)) throw std::runtime_error("LocalBA failed to downweight escort observations");
     }
     std::cout<<"BoW original-index mapping, Frame copy isolation, weighted mono/stereo pose optimizer PASS\n";return 0;
  } catch(const std::exception& e) {std::cerr<<"FAIL: "<<e.what()<<'\n';return 1;}

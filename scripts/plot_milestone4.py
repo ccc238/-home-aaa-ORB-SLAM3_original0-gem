@@ -12,7 +12,7 @@ import numpy as np
 SCENES=['bonn_balloon','walking_xyz','bonn_crowd','walking_halfsphere']
 
 def main():
-    p=argparse.ArgumentParser(description=__doc__);p.add_argument('--root',type=Path,default=Path('results/milestone4_revision'));a=p.parse_args()
+    p=argparse.ArgumentParser(description=__doc__);p.add_argument('--root',type=Path,default=Path('results/milestone4_v3'));a=p.parse_args()
     summaries=json.loads((a.root/'validation.json').read_text())
     selected={}
     fig,axes=plt.subplots(4,2,figsize=(13,19))
@@ -37,13 +37,31 @@ def main():
     fig.tight_layout(rect=(0,0,1,.98));fig.savefig(a.root/'high_occlusion_comparison.png',dpi=140);plt.close(fig)
     fig,axes=plt.subplots(2,3,figsize=(17,9))
     for row,(scene,frame) in enumerate([('bonn_balloon',200),('bonn_crowd',450)]):
-        for col,(directory,label) in enumerate([(Path('results/milestone4')/(scene+'_on'),'Original M4 ON (legacy point display)'),
-                                                (a.root/(scene+'_off'),'Revised OFF'),(a.root/(scene+'_on'),'Revised ON')]):
+        for col,(directory,label) in enumerate([(Path('results/milestone4_revision')/(scene+'_on'),'M4 revision ON'),
+                                                (a.root/(scene+'_off'),'V3 OFF'),(a.root/(scene+'_on'),'V3 ON')]):
             axis=axes[row,col];axis.imshow(plt.imread(directory/f'dynamic_{frame}.png'))
             data=list(csv.DictReader((directory/'frames.csv').open()))[frame]
             axis.set_title(f'{scene}, {frame}, {label}\nstatic={data["static_after"]}, added={data["compensated_features"]}, inliers={data["static_inliers"]}',fontsize=10)
             axis.axis('off')
     fig.tight_layout();fig.savefig(a.root/'revision_comparison.png',dpi=150);plt.close(fig)
+    # Select a normal-occlusion frame with visible compensation, independently
+    # of the historically extreme frame450 diagnostic.
+    directory=a.root/'bonn_crowd_on'
+    rows=list(csv.DictReader((directory/'frames.csv').open()))
+    choices=[i for i,r in enumerate(rows) if r['compensation_triggered']=='1' and
+             int(r['compensated_features'])>0 and (directory/f'dynamic_{i}.png').exists() and
+             (a.root/'bonn_crowd_off'/f'dynamic_{i}.png').exists()]
+    if choices:
+        frame=max(choices,key=lambda i:int(rows[i]['compensated_features']))
+        selected['bonn_crowd_normal_compensation']=frame
+        fig,axes=plt.subplots(1,2,figsize=(13,5))
+        for axis,switch in zip(axes,['off','on']):
+            d=a.root/('bonn_crowd_'+switch);r=list(csv.DictReader((d/'frames.csv').open()))[frame]
+            axis.imshow(plt.imread(d/f'dynamic_{frame}.png'));axis.axis('off')
+            axis.set_title(f'crowd frame {frame}, {switch.upper()}, occ={float(r["occlusion_ratio"]):.3f}\n'
+                f'added={r["compensated_features"]}, static={r["static_after"]}, inliers={r["static_inliers"]}')
+        fig.suptitle('V3: fixed 14px margin, level 0/1, depth continuity, no permanent-point creation')
+        fig.tight_layout();fig.savefig(a.root/'crowd_safe_compensation.png',dpi=160);plt.close(fig)
     (a.root/'screenshot_frames.json').write_text(json.dumps(selected,indent=2)+'\n')
     fig,axes=plt.subplots(1,3,figsize=(15,4));index=np.arange(len(SCENES))
     for offset,switch in [(-.18,'off'),(.18,'on')]:

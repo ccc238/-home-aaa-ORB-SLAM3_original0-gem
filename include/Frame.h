@@ -63,11 +63,12 @@ public:
     int mnOrigN=-1;
     float mCompInfoWeight=0.5f;
     bool IsCompensated(size_t i) const { return mnOrigN>=0 && i>=static_cast<size_t>(mnOrigN); }
+    bool CanCreatePermanentMapPoint(size_t i) const { return !IsDynamic(i) && !IsCompensated(i); }
     float PoseInformationScale(size_t i) const { return IsCompensated(i)?mCompInfoWeight:1.0f; }
     bool IsDynamic(size_t i) const { return i < mvbDynamic.size() && mvbDynamic[i]; }
     void RemoveDynamicMapPoints();
     int AppendStaticRGBDFeatures(const cv::Mat& gray, const cv::Mat& depth,
-                               int ini_fast, int min_fast, int target_static=450, int mask_margin=6);
+                               int ini_fast, int min_fast, int target_static=380, int mask_margin=14);
 
     // Copy constructor.
     Frame(const Frame &frame);
