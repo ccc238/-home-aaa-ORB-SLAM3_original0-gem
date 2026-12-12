@@ -50,7 +50,7 @@ int main() {
     cv::Mat metric(480,640,CV_32F,cv::Scalar(3));
     std::vector<cv::KeyPoint> keys;
     for(int y=24;y<456;y+=12) for(int x=24;x<616;x+=12) keys.emplace_back(cv::Point2f(x,y),8);
-    ORB_SLAM3::SegObject person;person.is_prior_dynamic=true;
+    ORB_SLAM3::SegObject person;person.class_id=0;person.confidence=1;person.bbox=cv::Rect(180,140,240,200);person.is_prior_dynamic=true;
     person.mask=cv::Mat::zeros(gray.size(),CV_8U);person.mask(cv::Rect(180,140,240,200)).setTo(255);
     DynamicFilter::Config recovery;recovery.enable_recovery=true;
     DynamicFilter recover(recovery);
@@ -77,6 +77,64 @@ int main() {
     DynamicFilter distorted(cluster);
     distorted.FilterDynamicKeyPoints(gray,varying_depth,keys,{},cv::Mat(K),distortion,1.0);
     Check(cv::norm(varying_depth,original_depth,cv::NORM_INF)==0,"depth rectification modified caller input");
+    // Reference indices, warm-up and genuinely tracked slow motion (no GT input).
+    DynamicFilter::Config one_cfg;one_cfg.enable_recovery=true;one_cfg.ref_frame_stride=1;
+    one_cfg.enable_depth_grow=false;
+    DynamicFilter::Config five_cfg=one_cfg;five_cfg.ref_frame_stride=5;
+    DynamicFilter one(one_cfg),five(five_cfg),stationary(five_cfg);
+    DynamicFilter::Result single_result,long_result,stationary_result;
+    for(int t=0;t<8;++t) {
+        cv::Mat image=gray.clone();
+        const cv::Rect source(180,140,240,200),target(180+4*t,140,240,200);
+        gray(source).copyTo(image(target));
+        auto moving_person=person;moving_person.bbox=target;
+        moving_person.mask=cv::Mat::zeros(gray.size(),CV_8U);moving_person.mask(target).setTo(255);
+        single_result=one.FilterDynamicKeyPoints(image,metric,keys,{moving_person},cv::Mat(K),cv::Mat(),1.0+t/30.0);
+        long_result=five.FilterDynamicKeyPoints(image,metric,keys,{moving_person},cv::Mat(K),cv::Mat(),1.0+t/30.0);
+        stationary_result=stationary.FilterDynamicKeyPoints(gray,metric,keys,{person},cv::Mat(K),cv::Mat(),1.0+t/30.0);
+        Check(single_result.reference_frame_id==static_cast<uint64_t>(std::max(0,t-1)),"stride1 reference index");
+        Check(long_result.reference_frame_id==static_cast<uint64_t>(std::max(0,t-5)),"stride5 reference/warm-up index");
+        Check(long_result.reference_age==std::min(t,5),"reference age");
+        if(t==5) {
+            Check(single_result.recovered_objects==1,"single-frame slow object recovery control");
+            Check(long_result.pose_valid&&long_result.recovered_objects==0,"stride5 must reject slowly moving prior object");
+            Check(long_result.instance_motion.at(0).median_e3d>0.08,"five-frame motion must cross 0.08m");
+            Check(stationary_result.recovered_objects==1,"stride5 must recover stationary instance");
+        }
+    }
+    const cv::Matx44d identity=cv::Matx44d::eye();
+    Check(!filter.IsAnomaly(DynamicFilter::SceneFlowResidual(cv::Vec3d(0,0,2),cv::Vec3d(0.02,0,2),identity),NAN),"slow per-frame control");
+    Check(filter.IsAnomaly(DynamicFilter::SceneFlowResidual(cv::Vec3d(0,0,2),cv::Vec3d(0.10,0,2),identity),NAN),"slow five-frame detection");
+    Check(DynamicFilter::IsStatic(std::vector<double>(8,0.01))&&!DynamicFilter::IsStatic(std::vector<double>(8,0.05)),"recovery same long baseline");
+    five.Reset();
+    auto cleared=five.FilterDynamicKeyPoints(gray,metric,keys,{},cv::Mat(K),cv::Mat(),3.0);
+    Check(cleared.frame_id==0&&cleared.reference_age==0&&!cleared.pose_valid,"history reset restarts frame numbering");
+    auto gap=five.FilterDynamicKeyPoints(gray,metric,keys,{},cv::Mat(K),cv::Mat(),4.0);
+    Check(gap.frame_id==0&&!gap.pose_valid,"adjacent timestamp gap clears history");
+    // Fixed seed depth: interior completion without crossing the background or radius.
+    cv::Mat grow_depth(480,640,CV_32F,cv::Scalar(4));
+    grow_depth(cv::Rect(300,220,100,80)).setTo(2);
+    std::vector<cv::Point2f> seed_points{{324,244},{328,248},{332,252}};
+    DynamicFilter::Config grow_cfg;DynamicFilter grow_filter(grow_cfg);
+    cv::Mat empty_prior=cv::Mat::zeros(gray.size(),CV_8U);
+    auto filled=grow_filter.GrowDepthRegion(grow_depth,empty_prior,seed_points);
+    Check(cv::countNonZero(filled)>7500&&filled.at<uchar>(260,390)&&!filled.at<uchar>(260,450),"depth interior completion/background boundary");
+    grow_depth.at<float>(260,360)=2.15f;grow_depth.at<float>(260,364)=2.149f;
+    grow_depth.at<float>(264,364)=0;
+    filled=grow_filter.GrowDepthRegion(grow_depth,empty_prior,seed_points);
+    Check(!filled.at<uchar>(260,360)&&filled.at<uchar>(260,364)&&!filled.at<uchar>(264,364),"strict 0.15m depth band and invalid depths");
+    cv::Mat barrier=empty_prior.clone();barrier(cv::Rect(348,0,8,480)).setTo(255);
+    filled=grow_filter.GrowDepthRegion(grow_depth,barrier,seed_points);
+    Check(!filled.at<uchar>(260,348)&&!filled.at<uchar>(260,390),"prior barrier blocks traversal");
+    grow_cfg.depth_grow_max_radius=40;DynamicFilter limited(grow_cfg);
+    grow_depth.setTo(2);
+    filled=limited.GrowDepthRegion(grow_depth,empty_prior,seed_points);
+    Check(filled.at<uchar>(260,360)&&!filled.at<uchar>(260,400),"fixed maximum radius");
+    // A ramp must not allow iterative depth drift beyond the fixed seed band.
+    for(int y=0;y<480;++y) for(int x=340;x<640;++x) grow_depth.at<float>(y,x)=2+(x-340)*0.01f;
+    filled=grow_filter.GrowDepthRegion(grow_depth,empty_prior,seed_points);
+    Check(!filled.at<uchar>(260,380),"growth must not chain depth increments");
+    std::cout<<"Stride1/5 indices, slow motion, stationary recovery, reset and bounded depth growth PASS\n";
     std::cout<<"Synthetic recovery/off, background PnP, LK motion clustering, reset and immutable distorted input PASS\nALL PASS\n";return 0;
  } catch(const std::exception& e) {std::cerr<<"FAIL: "<<e.what()<<'\n';return 1;}
 }

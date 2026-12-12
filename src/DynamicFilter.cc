@@ -5,6 +5,7 @@
 #include <algorithm>
 #include <cmath>
 #include <stdexcept>
+#include <queue>
 
 namespace ORB_SLAM3 {
 namespace {
@@ -24,27 +25,31 @@ bool MaskAt(const cv::Mat& m,const cv::Point2f& p) {
     return !m.empty()&&Inside(p,m)&&m.at<uchar>(int(p.y),int(p.x));
 }
 }
+DynamicFilter::DynamicFilter(const Config& config): config_(config) {
+    if(config_.ref_frame_stride<1 || config_.depth_grow_downsample<1 || config_.depth_grow_max_radius<1)
+        throw std::invalid_argument("DynamicFilter stride, depth sampling and growth radius must be positive");
+}
 bool DynamicFilter::ValidDepth(double d) { return std::isfinite(d)&&d>=0.2&&d<=6.0; }
 cv::Vec3d DynamicFilter::BackProject(const cv::Point2f& p,double d,const cv::Matx33d& K) {
     return cv::Vec3d((p.x-K(0,2))*d/K(0,0),(p.y-K(1,2))*d/K(1,1),d);
 }
-cv::Matx44d DynamicFilter::RelativePose(const cv::Matx44d& Tcw,const cv::Matx44d& Tlw) {
-    return Tcw*Tlw.inv();
+cv::Matx44d DynamicFilter::RelativePose(const cv::Matx44d& Tcw,const cv::Matx44d& Trw) {
+    return Tcw*Trw.inv();
 }
-double DynamicFilter::SceneFlowResidual(const cv::Vec3d& Pl,const cv::Vec3d& Pc,const cv::Matx44d& Tcl) {
-    return cv::norm(Pc-Transform(Tcl,Pl));
+double DynamicFilter::SceneFlowResidual(const cv::Vec3d& Pr,const cv::Vec3d& Pc,const cv::Matx44d& Tcr) {
+    return cv::norm(Pc-Transform(Tcr,Pr));
 }
-bool DynamicFilter::DepthResidual(const cv::Vec3d& Pc,const cv::Matx44d& Tcl,
-    const cv::Matx33d& K,const cv::Mat& last_depth,double& residual) {
+bool DynamicFilter::DepthResidual(const cv::Vec3d& Pc,const cv::Matx44d& Tcr,
+    const cv::Matx33d& K,const cv::Mat& reference_depth,double& residual) {
     residual=invalid;
-    // Exact inverse SE(3): Pl = Rcl^T (Pc - tcl), NOT Tcl * Pc.
-    cv::Matx33d R(Tcl(0,0),Tcl(0,1),Tcl(0,2),Tcl(1,0),Tcl(1,1),Tcl(1,2),Tcl(2,0),Tcl(2,1),Tcl(2,2));
-    const cv::Vec3d Pl=R.t()*(Pc-cv::Vec3d(Tcl(0,3),Tcl(1,3),Tcl(2,3)));
-    if(!std::isfinite(Pl[2])||Pl[2]<=0) return false;
-    const cv::Point2f p(K(0,0)*Pl[0]/Pl[2]+K(0,2),K(1,1)*Pl[1]/Pl[2]+K(1,2));
-    const double d=DepthAt(last_depth,p);
+    // Exact inverse SE(3): Pr = Rcr^T (Pc - tcr), NOT Tcr * Pc.
+    cv::Matx33d R(Tcr(0,0),Tcr(0,1),Tcr(0,2),Tcr(1,0),Tcr(1,1),Tcr(1,2),Tcr(2,0),Tcr(2,1),Tcr(2,2));
+    const cv::Vec3d Pr=R.t()*(Pc-cv::Vec3d(Tcr(0,3),Tcr(1,3),Tcr(2,3)));
+    if(!std::isfinite(Pr[2])||Pr[2]<=0) return false;
+    const cv::Point2f p(K(0,0)*Pr[0]/Pr[2]+K(0,2),K(1,1)*Pr[1]/Pr[2]+K(1,2));
+    const double d=DepthAt(reference_depth,p);
     if(!ValidDepth(d)) return false;
-    residual=std::abs(Pl[2]-d); return true;
+    residual=std::abs(Pr[2]-d); return true;
 }
 bool DynamicFilter::IsStatic(const std::vector<double>& residuals,double threshold) {
     std::vector<double> r;
@@ -58,10 +63,51 @@ bool DynamicFilter::IsStatic(const std::vector<double>& residuals,double thresho
 bool DynamicFilter::IsAnomaly(double a,double b) const {
     return (std::isfinite(a)&&a>config_.scene_flow_th)||(std::isfinite(b)&&b>config_.depth_th);
 }
-void DynamicFilter::Reset() { last_gray_.release();last_depth_.release();last_prior_.release();last_time_=0; }
+void DynamicFilter::Reset() { history_.clear(); next_frame_id_=0; }
+cv::Mat DynamicFilter::GrowDepthRegion(const cv::Mat& depth,const cv::Mat& prior,
+    const std::vector<cv::Point2f>& points) const {
+    cv::Mat result=cv::Mat::zeros(depth.size(),CV_8U);
+    if(points.empty()) return result;
+    std::vector<double> depths;
+    cv::Point2f center(0,0);
+    for(const auto& p:points) { const double d=DepthAt(depth,p);if(ValidDepth(d)) depths.push_back(d); }
+    if(depths.empty()) return result;
+    std::sort(depths.begin(),depths.end());
+    const size_t n=depths.size();
+    const double seed_depth=n%2?depths[n/2]:0.5*(depths[n/2-1]+depths[n/2]);
+    // All points belong to one 16x12 seed cell; use its fixed center.
+    const int cell_x=std::min(15,int(points.front().x*16/depth.cols));
+    const int cell_y=std::min(11,int(points.front().y*12/depth.rows));
+    center=cv::Point2f((cell_x+0.5f)*depth.cols/16,(cell_y+0.5f)*depth.rows/12);
+    const int step=config_.depth_grow_downsample;
+    const int cols=(depth.cols+step-1)/step,rows=(depth.rows+step-1)/step;
+    cv::Mat visited=cv::Mat::zeros(rows,cols,CV_8U);
+    std::queue<cv::Point> queue;
+    for(const auto& p:points) if(Inside(p,depth)) queue.emplace(int(p.x)/step,int(p.y)/step);
+    while(!queue.empty()) {
+        const cv::Point q=queue.front();queue.pop();
+        if(q.x<0||q.y<0||q.x>=cols||q.y>=rows||visited.at<uchar>(q)) continue;
+        visited.at<uchar>(q)=1;
+        const cv::Point2f raw(q.x*step,q.y*step);
+        if(cv::norm(raw-center)>config_.depth_grow_max_radius||MaskAt(prior,raw)) continue;
+        const cv::Rect block(q.x*step,q.y*step,std::min(step,depth.cols-q.x*step),std::min(step,depth.rows-q.y*step));
+        if(!prior.empty()&&cv::countNonZero(prior(block))) continue;
+        const double d=DepthAt(depth,raw);
+        if(!ValidDepth(d)||std::abs(d-seed_depth)>=0.15) continue;
+        // Do not paint invalid-depth or prior pixels hidden inside a coarse cell.
+        for(int y=q.y*step;y<std::min(depth.rows,(q.y+1)*step);++y)
+            for(int x=q.x*step;x<std::min(depth.cols,(q.x+1)*step);++x) {
+                const cv::Point2f p(x,y);const double value=DepthAt(depth,p);
+                if(ValidDepth(value)&&std::abs(value-seed_depth)<0.15&&!MaskAt(prior,p)&&cv::norm(p-center)<=config_.depth_grow_max_radius)
+                    result.at<uchar>(y,x)=255;
+            }
+        for(int dy=-1;dy<=1;++dy) for(int dx=-1;dx<=1;++dx) if(dx||dy) queue.emplace(q.x+dx,q.y+dy);
+    }
+    return result;
+}
 DynamicFilter::Result DynamicFilter::FilterDynamicKeyPoints(const cv::Mat& gray,const cv::Mat& depth,
     const std::vector<cv::KeyPoint>& keys,const std::vector<SegObject>& objects,const cv::Mat& camera,
-    const cv::Mat& distortion,double timestamp,const cv::Matx44d& initial_Tcl) {
+    const cv::Mat& distortion,double timestamp) {
     if(gray.type()!=CV_8UC1||depth.type()!=CV_32FC1||gray.size()!=depth.size())
         throw std::invalid_argument("DynamicFilter requires grayscale and registered metric float depth");
     cv::Mat kd; camera.convertTo(kd,CV_64F); const cv::Matx33d K=kd;
@@ -74,7 +120,11 @@ DynamicFilter::Result DynamicFilter::FilterDynamicKeyPoints(const cv::Mat& gray,
         cv::initUndistortRectifyMap(camera,distortion,cv::Mat(),camera,gray.size(),CV_32FC1,mx,my);
         cv::remap(depth,pinhole_depth,mx,my,cv::INTER_NEAREST,cv::BORDER_CONSTANT,0);
     } else pinhole_depth=depth;
-    Result result; result.Tcl=initial_Tcl;
+    if(!history_.empty() && (history_.back().gray.size()!=gray.size() || timestamp<=history_.back().timestamp || timestamp-history_.back().timestamp>0.5)) Reset();
+    Result result; result.frame_id=next_frame_id_;
+    result.reference_frame_id=history_.empty()?next_frame_id_:history_.front().id;
+    result.reference_age=int(result.frame_id-result.reference_frame_id);
+    result.reference_dt=history_.empty()?0:timestamp-history_.front().timestamp;
     cv::Mat prior=cv::Mat::zeros(gray.size(),CV_8U);
     for(const auto& o:objects) if(o.is_prior_dynamic&&!o.mask.empty()) cv::bitwise_or(prior,o.mask,prior);
     result.final_mask=prior.clone(); result.unknown_mask=cv::Mat::zeros(gray.size(),CV_8U);
@@ -83,64 +133,77 @@ DynamicFilter::Result DynamicFilter::FilterDynamicKeyPoints(const cv::Mat& gray,
     // Additional uniform probes give low-texture/unknown objects a fair grid vote;
     // no descriptors or MapPoints are created by these probes (Milestone 4 is separate).
     for(int y=12;y<gray.rows;y+=12) for(int x=12;x<gray.cols;x+=12) current.emplace_back(x,y);
-    if(!last_gray_.empty() && last_gray_.size()==gray.size() && timestamp>last_time_ && timestamp-last_time_<=0.5 && !current.empty()) {
-        std::vector<cv::Point2f> previous,back,current_un,previous_un;
+    if(!history_.empty() && !current.empty()) {
+        const auto& reference=history_.front();
+        std::vector<cv::Point2f> reference_pixels,back,current_un,reference_un;
         std::vector<uchar> ok,okback; std::vector<float> error,errorback;
-        cv::calcOpticalFlowPyrLK(gray,last_gray_,current,previous,ok,error,cv::Size(21,21),3);
-        cv::calcOpticalFlowPyrLK(last_gray_,gray,previous,back,okback,errorback,cv::Size(21,21),3);
-        current_un=current; previous_un=previous;
+        cv::calcOpticalFlowPyrLK(gray,reference.gray,current,reference_pixels,ok,error,cv::Size(21,21),3);
+        cv::calcOpticalFlowPyrLK(reference.gray,gray,reference_pixels,back,okback,errorback,cv::Size(21,21),3);
+        current_un=current; reference_un=reference_pixels;
         if(distorted) {
             cv::undistortPoints(current,current_un,camera,distortion,cv::noArray(),camera);
-            cv::undistortPoints(previous,previous_un,camera,distortion,cv::noArray(),camera);
+            cv::undistortPoints(reference_pixels,reference_un,camera,distortion,cv::noArray(),camera);
         }
         std::vector<cv::Point3f> object_points; std::vector<cv::Point2f> image_points;
         std::vector<bool> matched(current.size(),false);
         for(size_t i=0;i<current.size();++i) {
-            const double dl=DepthAt(last_depth_,previous_un[i]),dc=DepthAt(pinhole_depth,current_un[i]);
+            const double dl=DepthAt(reference.depth,reference_un[i]),dc=DepthAt(pinhole_depth,current_un[i]);
             matched[i]=ok[i]&&okback[i]&&error[i]<30&&cv::norm(back[i]-current[i])<=1.5&&ValidDepth(dl)&&ValidDepth(dc);
-            if(!matched[i]||MaskAt(prior,current[i])||MaskAt(last_prior_,previous[i])) continue;
-            const auto Pl=BackProject(previous_un[i],dl,K);
-            object_points.emplace_back(Pl[0],Pl[1],Pl[2]); image_points.push_back(current_un[i]);
+            if(!matched[i]||MaskAt(prior,current[i])||MaskAt(reference.prior,reference_pixels[i])) continue;
+            const auto Pr=BackProject(reference_un[i],dl,K);
+            object_points.emplace_back(Pr[0],Pr[1],Pr[2]); image_points.push_back(current_un[i]);
         }
         if(object_points.size()>=8) {
             cv::Mat rvec,tvec,inliers;
-            // PnP maps LAST-camera 3D to CURRENT-camera pixels, hence directly Tcl.
+            // PnP maps REFERENCE-camera 3D to CURRENT-camera pixels, hence directly Tcr.
             if(cv::solvePnPRansac(object_points,image_points,camera,cv::noArray(),rvec,tvec,false,200,2.0,0.99,inliers,cv::SOLVEPNP_EPNP)&&inliers.rows>=8) {
                 std::vector<cv::Point3f> in3; std::vector<cv::Point2f> in2;
                 for(int j=0;j<inliers.rows;++j) { const int i=inliers.at<int>(j);in3.push_back(object_points[i]);in2.push_back(image_points[i]); }
                 cv::solvePnP(in3,in2,camera,cv::noArray(),rvec,tvec,true,cv::SOLVEPNP_ITERATIVE);
                 cv::Mat R;cv::Rodrigues(rvec,R);
-                for(int r=0;r<3;++r) {for(int c=0;c<3;++c) result.Tcl(r,c)=R.at<double>(r,c);result.Tcl(r,3)=tvec.at<double>(r);}
+                for(int r=0;r<3;++r) {for(int c=0;c<3;++c) result.Tcr(r,c)=R.at<double>(r,c);result.Tcr(r,3)=tvec.at<double>(r);}
                 result.pose_valid=true;result.pose_inliers=inliers.rows;
             }
         }
         if(result.pose_valid) {
             std::vector<double> e3(current.size(),invalid),ed(current.size(),invalid);
             int valid[192]={},abnormal[192]={};
+            std::vector<cv::Point2f> anomaly_points[192];
             for(size_t i=0;i<current.size();++i) {
                 const double dc=DepthAt(pinhole_depth,current_un[i]);
                 if(!ValidDepth(dc)) continue;
                 const auto Pc=BackProject(current_un[i],dc,K);
-                if(matched[i]) { e3[i]=SceneFlowResidual(BackProject(previous_un[i],DepthAt(last_depth_,previous_un[i]),K),Pc,result.Tcl);++result.valid_matches; }
-                else DepthResidual(Pc,result.Tcl,K,last_depth_,ed[i]);
+                if(matched[i]) { e3[i]=SceneFlowResidual(BackProject(reference_un[i],DepthAt(reference.depth,reference_un[i]),K),Pc,result.Tcr);++result.valid_matches; }
+                else DepthResidual(Pc,result.Tcr,K,reference.depth,ed[i]);
                 if(MaskAt(prior,current[i])||(!std::isfinite(e3[i])&&!std::isfinite(ed[i]))) continue;
                 const int cell=std::min(11,int(current[i].y*12/gray.rows))*16+std::min(15,int(current[i].x*16/gray.cols));
-                ++valid[cell];if(IsAnomaly(e3[i],ed[i])) ++abnormal[cell];
+                ++valid[cell];if(IsAnomaly(e3[i],ed[i])) {++abnormal[cell];anomaly_points[cell].push_back(current[i]);}
             }
-            if(config_.enable_recovery) {
-                result.final_mask.setTo(0);
-                for(const auto& o:objects) if(o.is_prior_dynamic&&!o.mask.empty()) {
-                    std::vector<double> residuals;
-                    for(size_t i=0;i<current.size();++i) if(MaskAt(o.mask,current[i])&&std::isfinite(e3[i])) residuals.push_back(e3[i]);
-                    if(IsStatic(residuals,config_.static_th)) {
-                        ++result.recovered_objects;
-                        for(const auto& k:keys) if(MaskAt(o.mask,k.pt)) ++result.recovered_features;
-                    } else cv::bitwise_or(result.final_mask,o.mask,result.final_mask);
+            result.final_mask.setTo(0);
+            for(const auto& o:objects) if(o.is_prior_dynamic&&!o.mask.empty()) {
+                std::vector<double> residuals;
+                for(size_t i=0;i<current.size();++i) if(MaskAt(o.mask,current[i])&&std::isfinite(e3[i])) residuals.push_back(e3[i]);
+                Result::InstanceMotion instance;instance.class_id=o.class_id;instance.bbox=o.bbox;
+                instance.valid_matches=int(residuals.size());
+                if(!residuals.empty()) {
+                    std::sort(residuals.begin(),residuals.end());const size_t n=residuals.size();
+                    instance.median_e3d=n%2?residuals[n/2]:0.5*(residuals[n/2-1]+residuals[n/2]);
                 }
+                instance.recovered=config_.enable_recovery&&IsStatic(residuals,config_.static_th);
+                result.instance_motion.push_back(instance);
+                if(instance.recovered) {
+                    ++result.recovered_objects;
+                    for(const auto& k:keys) if(MaskAt(o.mask,k.pt)) ++result.recovered_features;
+                } else cv::bitwise_or(result.final_mask,o.mask,result.final_mask);
             }
             if(config_.enable_cluster) {
                 cv::Mat seeds=cv::Mat::zeros(12,16,CV_8U);
                 for(int i=0;i<192;++i) if(valid[i]>=3&&abnormal[i]*2>valid[i]) { seeds.at<uchar>(i/16,i%16)=255;++result.seed_cells; }
+                cv::Mat grown=cv::Mat::zeros(gray.size(),CV_8U);
+                if(config_.enable_depth_grow) for(int cell=0;cell<192;++cell) if(seeds.at<uchar>(cell/16,cell%16)) {
+                    const cv::Mat region=GrowDepthRegion(depth,prior,anomaly_points[cell]);
+                    cv::bitwise_or(grown,region,grown);
+                }
                 cv::Mat labels;result.clusters=cv::connectedComponents(seeds,labels,8,CV_32S)-1;
                 // Rasterize each connected component on the original image grid.
                 for(int label=1;label<=result.clusters;++label) {
@@ -154,6 +217,15 @@ DynamicFilter::Result DynamicFilter::FilterDynamicKeyPoints(const cv::Mat& gray,
                         if(cv::countNonZero(overlap)>0.30*cv::countNonZero(o.mask)) cv::bitwise_or(result.unknown_mask,o.mask,result.unknown_mask);
                     }
                 }
+                cv::Mat extra;cv::bitwise_not(result.unknown_mask,extra);cv::bitwise_and(extra,grown,extra);
+                result.growth_pixels=cv::countNonZero(extra);
+                cv::bitwise_or(result.unknown_mask,grown,result.unknown_mask);
+                // Completion may bring a semantic instance above the same 30% threshold.
+                if(config_.enable_depth_grow) for(const auto& object:objects) if(!object.is_prior_dynamic&&!object.mask.empty()) {
+                    cv::Mat overlap;cv::bitwise_and(result.unknown_mask,object.mask,overlap);
+                    if(cv::countNonZero(overlap)>0.30*cv::countNonZero(object.mask))
+                        cv::bitwise_or(result.unknown_mask,object.mask,result.unknown_mask);
+                }
                 cv::bitwise_or(result.final_mask,result.unknown_mask,result.final_mask);
             }
         }
@@ -161,7 +233,9 @@ DynamicFilter::Result DynamicFilter::FilterDynamicKeyPoints(const cv::Mat& gray,
     cv::dilate(result.final_mask,result.final_mask,cv::getStructuringElement(cv::MORPH_RECT,cv::Size(5,5)));
     result.dynamic.resize(keys.size(),false);
     for(size_t i=0;i<keys.size();++i) result.dynamic[i]=MaskAt(result.final_mask,keys[i].pt);
-    last_gray_=gray.clone();last_depth_=pinhole_depth.clone();last_prior_=prior.clone();last_time_=timestamp;
+    HistoryFrame frame;frame.gray=gray.clone();frame.depth=pinhole_depth.clone();frame.prior=prior.clone();
+    frame.timestamp=timestamp;frame.id=next_frame_id_++;history_.push_back(std::move(frame));
+    while(history_.size()>static_cast<size_t>(config_.ref_frame_stride)) history_.pop_front();
     return result;
 }
 }

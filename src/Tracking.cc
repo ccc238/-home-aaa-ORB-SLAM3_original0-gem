@@ -59,6 +59,18 @@ Tracking::Tracking(System *pSys, ORBVocabulary* pVoc, FrameDrawer *pFrameDrawer,
     readThreshold("Dynamic.SceneFlowTh",dynamicConfig.scene_flow_th);
     readThreshold("Dynamic.DepthResidualTh",dynamicConfig.depth_th);
     readThreshold("Dynamic.StaticRecoveryTh",dynamicConfig.static_th);
+    auto readPositiveInt=[&](const char* key,int& value) {
+        if(dynamicSettings[key].empty()) return;
+        const double candidate=(double)dynamicSettings[key];
+        if(!std::isfinite(candidate)||candidate<1||candidate!=std::floor(candidate)||candidate>std::numeric_limits<int>::max())
+            throw std::invalid_argument(std::string("Invalid positive integer: ")+key);
+        value=static_cast<int>(candidate);
+    };
+    readPositiveInt("Dynamic.RefFrameStride",dynamicConfig.ref_frame_stride);
+    readPositiveInt("Dynamic.DepthGrowDownsample",dynamicConfig.depth_grow_downsample);
+    readPositiveInt("Dynamic.DepthGrowMaxRadius",dynamicConfig.depth_grow_max_radius);
+    if(!dynamicSettings["Dynamic.EnableDepthRegionGrow"].empty())
+        dynamicConfig.enable_depth_grow=(int)dynamicSettings["Dynamic.EnableDepthRegionGrow"]!=0;
     if(dynamicConfig.enable_cluster||dynamicConfig.enable_recovery) {
         if(sensor!=System::RGBD) throw std::invalid_argument("DynamicFilter supports registered pinhole RGB-D only");
         if((int)dynamicSettings["Dynamic.EnableSemantic"]==0) throw std::invalid_argument("DynamicFilter requires Dynamic.EnableSemantic");
@@ -1816,13 +1828,8 @@ void Tracking::ResetFrameIMU()
 void Tracking::Track()
 {
     if(mpDynamicFilter) {
-        cv::Matx44d initial=cv::Matx44d::eye();
-        if(mState==OK && mbVelocity) {
-            const auto matrix=mVelocity.matrix();
-            for(int r=0;r<4;++r) for(int c=0;c<4;++c) initial(r,c)=matrix(r,c);
-        }
         mDynamicResult=mpDynamicFilter->FilterDynamicKeyPoints(mImGray,mDynamicDepth,
-            mCurrentFrame.mvKeys,mCurrentFrame.mvSegObjects,mK,mDistCoef,mCurrentFrame.mTimeStamp,initial);
+            mCurrentFrame.mvKeys,mCurrentFrame.mvSegObjects,mK,mDistCoef,mCurrentFrame.mTimeStamp);
         mCurrentFrame.mvbDynamic=mDynamicResult.dynamic;
         mCurrentFrame.mFinalDynMask=mDynamicResult.final_mask;
     }

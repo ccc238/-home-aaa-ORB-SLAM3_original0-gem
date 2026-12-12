@@ -17,10 +17,11 @@ from pathlib import Path
 ROOT = Path(__file__).resolve().parents[1]
 
 
-def settings(base, target, semantic, cluster, recovery):
+def settings(base, target, semantic, cluster, recovery, stride=5, grow=1):
     text = base.read_text()
     for key, value in [('EnableSemantic', semantic), ('Enable3DDepthCluster', cluster),
-                       ('EnableStaticRecovery', recovery), ('SyncSemantic', 1)]:
+                       ('EnableStaticRecovery', recovery), ('SyncSemantic', 1),
+                       ('RefFrameStride', stride), ('EnableDepthRegionGrow', grow)]:
         text = re.sub(r'(Dynamic\.' + key + r':)\s*\d+', r'\g<1> ' + str(value), text)
     target.write_text(text)
 
@@ -44,6 +45,10 @@ def evaluate(directory, sequence, evo):
         values = [float(row[key]) for row in rows]
         summary[key] = {'mean': statistics.mean(values), 'max': max(values),
                         'positive_frames': sum(value > 0 for value in values)}
+    for key in ['reference_age', 'reference_dt', 'growth_pixels']:
+        if key in rows[0]:
+            values=[float(row[key]) for row in rows]
+            summary[key]={'mean':statistics.mean(values),'max':max(values)}
     (directory / 'metrics.json').write_text(json.dumps(summary, indent=2) + '\n')
     return summary
 
@@ -53,10 +58,11 @@ def main():
     parser.add_argument('--tum', type=Path, default=Path('/home/aaa/Datasets/TUM'))
     parser.add_argument('--bonn', type=Path, default=Path('/home/aaa/Datasets/BONN'))
     parser.add_argument('--evo', type=Path, default=Path('/home/aaa/.venvs/orbslam-evo/bin/evo_ape'))
-    parser.add_argument('--output', type=Path, default=ROOT / 'results/milestone3')
-    parser.add_argument('--modes', nargs='+', default=['walking_baseline', 'walking_dynamic', 'walking_no_recovery',
-                        'sitting_no_recovery', 'sitting_recovery', 'bonn_box', 'bonn_balloon'])
+    parser.add_argument('--output', type=Path, default=ROOT / 'results/milestone3_revision')
+    parser.add_argument('--modes', nargs='+', default=['walking_dynamic', 'sitting_no_recovery', 'sitting_recovery', 'bonn_box', 'bonn_balloon'])
     parser.add_argument('--evaluate-only', action='store_true')
+    parser.add_argument('--stride', type=int, default=5)
+    parser.add_argument('--depth-grow', type=int, choices=[0, 1], default=1)
     args = parser.parse_args()
     args.output.mkdir(parents=True, exist_ok=True)
     manifest = {}
@@ -77,7 +83,7 @@ def main():
         if not args.evaluate_only:
             settings(ROOT / ('Examples/RGB-D/Bonn.yaml' if name.startswith('bonn_') else 'Examples/RGB-D/TUM3.yaml'),
                      directory / 'settings.yaml', int(name != 'walking_baseline'),
-                     int(name != 'walking_baseline'), int(name not in ['walking_baseline', 'walking_no_recovery', 'sitting_no_recovery']))
+                     int(name != 'walking_baseline'), int(name not in ['walking_baseline', 'walking_no_recovery', 'sitting_no_recovery']),args.stride,args.depth_grow)
             command = [str(ROOT / 'Examples/Test/test_semantic_rgbd'), str(ROOT / 'Vocabulary/ORBvoc.txt'),
                        str(directory / 'settings.yaml'), str(sequence), str(association), str(directory), '0', '0']
             print('RUN', name, flush=True)

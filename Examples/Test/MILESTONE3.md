@@ -1,5 +1,9 @@
 # Milestone 3: metric RGB-D dynamic feature filtering
 
+Historical snapshot: this document records commit `dbd7f42` and its single-frame
+results. Current reference-baseline defaults and revised acceptance are in
+[MILESTONE3_REVISION.md](MILESTONE3_REVISION.md).
+
 The mathematical authority is the root `orb_slam3公式.md`, sections 2.1--2.3
 and Test 1. `gem1.md` defines the integration and acceptance procedure;
 `codex.md` binds both documents. This milestone does not implement Milestone 4.

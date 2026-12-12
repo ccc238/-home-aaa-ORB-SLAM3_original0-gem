@@ -33,7 +33,7 @@ int main(int argc,char** argv) {
         if(!association) throw std::runtime_error("Cannot open association");
         std::ofstream csv(std::string(argv[5])+"/frames.csv");
         if(!csv) throw std::runtime_error("Create output_dir before running");
-        csv << "input_id,timestamp,tracking_state,semantic_frame_id,semantic_timestamp,inferred,semantic_ms,objects,dynamic_pixels,static_inliers,filtered_features,recovered_objects,recovered_features,pose_valid,pose_inliers,valid_matches,seed_cells,unknown_clusters,unknown_pixels\n";
+        csv << "input_id,timestamp,tracking_state,semantic_frame_id,semantic_timestamp,inferred,semantic_ms,objects,dynamic_pixels,static_inliers,filtered_features,recovered_objects,recovered_features,pose_valid,pose_inliers,valid_matches,seed_cells,unknown_clusters,unknown_pixels,geometry_frame_id,reference_frame_id,reference_age,reference_dt,growth_pixels\n";
         ORB_SLAM3::System slam(argv[1],argv[2],ORB_SLAM3::System::RGBD,viewer);
         bool saved_inference=false,saved_flow=false;
         uint64_t last_visual=0;
@@ -84,11 +84,13 @@ int main(int argc,char** argv) {
             csv << ',' << slam.GetStaticInliers() << ',' << filtered << ',' << geometry.recovered_objects
                 << ',' << geometry.recovered_features << ',' << geometry.pose_valid << ',' << geometry.pose_inliers
                 << ',' << geometry.valid_matches << ',' << geometry.seed_cells << ',' << geometry.clusters
-                << ',' << (geometry.unknown_mask.empty()?0:cv::countNonZero(geometry.unknown_mask)) << '\n';
+                << ',' << (geometry.unknown_mask.empty()?0:cv::countNonZero(geometry.unknown_mask))
+                << ',' << geometry.frame_id << ',' << geometry.reference_frame_id << ',' << geometry.reference_age
+                << ',' << geometry.reference_dt << ',' << geometry.growth_pixels << '\n';
             const int unknown_pixels=geometry.unknown_mask.empty()?0:cv::countNonZero(geometry.unknown_mask);
             const bool new_unknown_peak=unknown_pixels>best_unknown;
             best_unknown=std::max(best_unknown,unknown_pixels);
-            if(!geometry.final_mask.empty() && (frames%50==0 || new_unknown_peak)) {
+            if(!geometry.final_mask.empty() && (frames%50==0 || frames==322 || new_unknown_peak)) {
                 cv::Mat visual=bgr.clone(),tint=bgr.clone();
                 tint.setTo(cv::Scalar(0,0,255),geometry.final_mask);
                 cv::addWeighted(visual,0.55,tint,0.45,0,visual);
@@ -109,12 +111,17 @@ int main(int argc,char** argv) {
                 features << "index,raw_u,raw_v,dynamic,has_mappoint\n";
                 for(size_t i=0;i<keys.size();++i) features << i << ',' << keys[i].pt.x << ',' << keys[i].pt.y << ','
                     << (i<geometry.dynamic.size()&&geometry.dynamic[i]) << ',' << (i<map_points.size()&&map_points[i]!=nullptr) << '\n';
+                std::ofstream instances(std::string(argv[5])+"/instances_"+std::to_string(frames)+".csv");
+                instances << "class_id,x,y,width,height,valid_matches,median_e3d,recovered\n";
+                for(const auto& object:geometry.instance_motion) instances << object.class_id << ',' << object.bbox.x << ',' << object.bbox.y
+                    << ',' << object.bbox.width << ',' << object.bbox.height << ',' << object.valid_matches << ','
+                    << object.median_e3d << ',' << object.recovered << '\n';
                 std::vector<std::vector<cv::Point>> contours;
                 cv::findContours(geometry.unknown_mask.clone(),contours,cv::RETR_EXTERNAL,cv::CHAIN_APPROX_SIMPLE);
                 cv::drawContours(visual,contours,-1,cv::Scalar(0,255,255),2);
                 cv::rectangle(visual,cv::Rect(0,0,visual.cols,48),cv::Scalar(0,0,0),-1);
                 cv::putText(visual,"frame "+std::to_string(frames)+" red: removed / green: retained",cv::Point(5,18),cv::FONT_HERSHEY_SIMPLEX,0.45,cv::Scalar(255,255,255),1);
-                cv::putText(visual,"yellow: unknown motion  recovered="+std::to_string(geometry.recovered_objects)+" inliers="+std::to_string(slam.GetStaticInliers()),cv::Point(5,38),cv::FONT_HERSHEY_SIMPLEX,0.45,cv::Scalar(255,255,255),1);
+                cv::putText(visual,"ref age="+std::to_string(geometry.reference_age)+" recovered="+std::to_string(geometry.recovered_objects)+" inliers="+std::to_string(slam.GetStaticInliers()),cv::Point(5,38),cv::FONT_HERSHEY_SIMPLEX,0.45,cv::Scalar(255,255,255),1);
                 cv::imwrite(std::string(argv[5])+"/dynamic_"+std::to_string(frames)+".png",visual);
                 cv::imwrite(std::string(argv[5])+"/final_mask_"+std::to_string(frames)+".png",geometry.final_mask);
                 cv::imwrite(std::string(argv[5])+"/unknown_mask_"+std::to_string(frames)+".png",geometry.unknown_mask);
