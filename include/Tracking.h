@@ -29,6 +29,8 @@
 #include "LocalMapping.h"
 #include "LoopClosing.h"
 #include "Frame.h"
+#include "DynamicFilter.h"
+#include <memory>
 #include "ORBVocabulary.h"
 #include "KeyFrameDatabase.h"
 #include "ORBextractor.h"
@@ -137,6 +139,9 @@ public:
     // Current Frame
     // Supplied by System before GrabImageRGBD; only exact-frame semantics are attached.
     std::vector<SegObject> mvCurrentSegObjects;
+    std::unique_ptr<DynamicFilter> mpDynamicFilter;
+    DynamicFilter::Result mDynamicResult;
+    cv::Mat mDynamicDepth;
     Frame mCurrentFrame;
     Frame mLastFrame;
 

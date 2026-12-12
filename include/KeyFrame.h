@@ -19,6 +19,7 @@
 
 #ifndef KEYFRAME_H
 #define KEYFRAME_H
+#include <boost/serialization/version.hpp>
 
 #include "MapPoint.h"
 #include "Thirdparty/DBoW2/DBoW2/BowVector.h"
@@ -129,6 +130,7 @@ class KeyFrame
         // BOW
         ar & mBowVec;
         ar & mFeatVec;
+        if(version >= 1) ar & mvbDynamic;
         // Pose relative to parent
         serializeSophusSE3<Archive>(ar, mTcp, version);
         // Scale
@@ -311,6 +313,8 @@ public:
     // Phase 3 interface: owned static-instance snapshots, immutable after publication.
     // Runtime metadata; deliberately does not change the existing Atlas archive format.
     std::vector<SegObject> mvStaticObjects;
+    std::vector<bool> mvbDynamic;
+    bool IsDynamic(size_t i) const { return i < mvbDynamic.size() && mvbDynamic[i]; }
 
     static long unsigned int nNextId;
     long unsigned int mnId;
@@ -545,4 +549,5 @@ public:
 
 } //namespace ORB_SLAM
 
+BOOST_CLASS_VERSION(ORB_SLAM3::KeyFrame, 1)
 #endif // KEYFRAME_H

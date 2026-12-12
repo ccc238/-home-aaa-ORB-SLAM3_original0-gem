@@ -1,6 +1,7 @@
 #include "System.h"
 #include <opencv2/imgcodecs.hpp>
 #include <opencv2/imgproc.hpp>
+#include <opencv2/calib3d.hpp>
 #include <chrono>
 #include <cmath>
 #include <fstream>
@@ -22,17 +23,21 @@ int main(int argc,char** argv) {
         cv::FileStorage config(argv[2],cv::FileStorage::READ);
         if(!config.isOpened()) throw std::runtime_error("Cannot open settings");
         const bool rgb=(int)config["Camera.RGB"]!=0;
+        const std::string prefix=config["Camera1.fx"].empty()?"Camera.":"Camera1.";
+        auto parameter=[&](const char* key) {return (double)config[prefix+key];};
+        cv::Mat visualK=(cv::Mat_<double>(3,3)<<parameter("fx"),0,parameter("cx"),0,parameter("fy"),parameter("cy"),0,0,1);
+        cv::Mat visualDist=(cv::Mat_<double>(1,5)<<parameter("k1"),parameter("k2"),parameter("p1"),parameter("p2"),parameter("k3"));
         const bool enabled=!config["Dynamic.EnableSemantic"].empty() && (int)config["Dynamic.EnableSemantic"]!=0;
         const bool sync=config["Dynamic.SyncSemantic"].empty() || (int)config["Dynamic.SyncSemantic"]!=0;
         std::ifstream association(argv[4]);
         if(!association) throw std::runtime_error("Cannot open association");
         std::ofstream csv(std::string(argv[5])+"/frames.csv");
         if(!csv) throw std::runtime_error("Create output_dir before running");
-        csv << "input_id,timestamp,tracking_state,semantic_frame_id,semantic_timestamp,inferred,semantic_ms,objects,dynamic_pixels\n";
+        csv << "input_id,timestamp,tracking_state,semantic_frame_id,semantic_timestamp,inferred,semantic_ms,objects,dynamic_pixels,static_inliers,filtered_features,recovered_objects,recovered_features,pose_valid,pose_inliers,valid_matches,seed_cells,unknown_clusters,unknown_pixels\n";
         ORB_SLAM3::System slam(argv[1],argv[2],ORB_SLAM3::System::RGBD,viewer);
         bool saved_inference=false,saved_flow=false;
         uint64_t last_visual=0;
-        int frames=0;
+        int frames=0,best_unknown=0;
         std::string line;
         const auto start=std::chrono::steady_clock::now();
         while(std::getline(association,line) && (limit==0 || frames<limit)) {
@@ -69,12 +74,58 @@ int main(int argc,char** argv) {
                     last_visual=result.frame_id;
                 }
             } else csv << ",,,,,";
-            csv << '\n';
+            const auto geometry=slam.GetDynamicResult();
+            auto map_points=slam.GetTrackedMapPoints();
+            int filtered=0;
+            for(size_t i=0;i<geometry.dynamic.size();++i) if(geometry.dynamic[i]) {
+                ++filtered;
+                if(i<map_points.size() && map_points[i]) throw std::runtime_error("Dynamic feature retained a tracked MapPoint");
+            }
+            csv << ',' << slam.GetStaticInliers() << ',' << filtered << ',' << geometry.recovered_objects
+                << ',' << geometry.recovered_features << ',' << geometry.pose_valid << ',' << geometry.pose_inliers
+                << ',' << geometry.valid_matches << ',' << geometry.seed_cells << ',' << geometry.clusters
+                << ',' << (geometry.unknown_mask.empty()?0:cv::countNonZero(geometry.unknown_mask)) << '\n';
+            const int unknown_pixels=geometry.unknown_mask.empty()?0:cv::countNonZero(geometry.unknown_mask);
+            const bool new_unknown_peak=unknown_pixels>best_unknown;
+            best_unknown=std::max(best_unknown,unknown_pixels);
+            if(!geometry.final_mask.empty() && (frames%50==0 || new_unknown_peak)) {
+                cv::Mat visual=bgr.clone(),tint=bgr.clone();
+                tint.setTo(cv::Scalar(0,0,255),geometry.final_mask);
+                cv::addWeighted(visual,0.55,tint,0.45,0,visual);
+                auto keys=slam.GetTrackedKeyPointsUn();
+                // Feature flags address raw-image keypoints; render them in the same
+                // raw coordinates as the final mask, including Bonn distortion.
+                if(!keys.empty() && cv::norm(visualDist)>1e-10) {
+                    std::vector<cv::Point3f> rays;
+                    for(const auto& key:keys) rays.emplace_back((key.pt.x-visualK.at<double>(0,2))/visualK.at<double>(0,0),
+                        (key.pt.y-visualK.at<double>(1,2))/visualK.at<double>(1,1),1);
+                    std::vector<cv::Point2f> raw;
+                    cv::projectPoints(rays,cv::Vec3d(0,0,0),cv::Vec3d(0,0,0),visualK,visualDist,raw);
+                    for(size_t i=0;i<keys.size();++i) keys[i].pt=raw[i];
+                }
+                for(size_t i=0;i<keys.size();++i) cv::circle(visual,keys[i].pt,1,
+                    i<geometry.dynamic.size()&&geometry.dynamic[i]?cv::Scalar(0,0,255):cv::Scalar(0,255,0),-1);
+                std::ofstream features(std::string(argv[5])+"/features_"+std::to_string(frames)+".csv");
+                features << "index,raw_u,raw_v,dynamic,has_mappoint\n";
+                for(size_t i=0;i<keys.size();++i) features << i << ',' << keys[i].pt.x << ',' << keys[i].pt.y << ','
+                    << (i<geometry.dynamic.size()&&geometry.dynamic[i]) << ',' << (i<map_points.size()&&map_points[i]!=nullptr) << '\n';
+                std::vector<std::vector<cv::Point>> contours;
+                cv::findContours(geometry.unknown_mask.clone(),contours,cv::RETR_EXTERNAL,cv::CHAIN_APPROX_SIMPLE);
+                cv::drawContours(visual,contours,-1,cv::Scalar(0,255,255),2);
+                cv::rectangle(visual,cv::Rect(0,0,visual.cols,48),cv::Scalar(0,0,0),-1);
+                cv::putText(visual,"frame "+std::to_string(frames)+" red: removed / green: retained",cv::Point(5,18),cv::FONT_HERSHEY_SIMPLEX,0.45,cv::Scalar(255,255,255),1);
+                cv::putText(visual,"yellow: unknown motion  recovered="+std::to_string(geometry.recovered_objects)+" inliers="+std::to_string(slam.GetStaticInliers()),cv::Point(5,38),cv::FONT_HERSHEY_SIMPLEX,0.45,cv::Scalar(255,255,255),1);
+                cv::imwrite(std::string(argv[5])+"/dynamic_"+std::to_string(frames)+".png",visual);
+                cv::imwrite(std::string(argv[5])+"/final_mask_"+std::to_string(frames)+".png",geometry.final_mask);
+                cv::imwrite(std::string(argv[5])+"/unknown_mask_"+std::to_string(frames)+".png",geometry.unknown_mask);
+            }
             ++frames;
             if(frames%100==0) std::cout << "Processed RGB-D frames: " << frames << std::endl;
-            if(!sync) std::this_thread::sleep_until(before+std::chrono::milliseconds(33));
+            std::this_thread::sleep_until(before+std::chrono::milliseconds(33));
         }
         slam.Shutdown();
+        slam.SaveTrajectoryTUM(std::string(argv[5])+"/CameraTrajectory.txt");
+        slam.SaveKeyFrameTrajectoryTUM(std::string(argv[5])+"/KeyFrameTrajectory.txt");
         const auto stats=slam.GetSemanticStats();
         const double seconds=std::chrono::duration<double>(std::chrono::steady_clock::now()-start).count();
         if(enabled && (stats.submitted!=static_cast<uint64_t>(frames) || stats.failed || stats.max_pending>2 ||

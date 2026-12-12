@@ -575,9 +575,8 @@ void System::Shutdown()
 
     mpLocalMapper->RequestFinish();
     mpLoopCloser->RequestFinish();
-    if (mpSemanticThread) {
-        // The viewer now reads semantic snapshots from System: stop it before System dies.
-        // Keep the legacy shutdown path unchanged when semantics are disabled.
+    {
+        // Finish map updates before trajectory export in both native and dynamic runs.
         if (mpViewer) { mpViewer->RequestFinish(); mpViewer->Release(); }
         if (mptLocalMapping->joinable()) mptLocalMapping->join();
         if (mptLoopClosing->joinable()) mptLoopClosing->join();
@@ -1391,6 +1390,20 @@ void System::SaveDebugData(const int &initIdx)
     f.close();
 }
 
+
+DynamicFilter::Result System::GetDynamicResult() const
+{
+    auto result=mpTracker->mDynamicResult;
+    result.final_mask=result.final_mask.clone(); result.unknown_mask=result.unknown_mask.clone();
+    return result;
+}
+int System::GetStaticInliers() const
+{
+    const auto& frame=mpTracker->mCurrentFrame; int count=0;
+    for(size_t i=0;i<frame.mvpMapPoints.size();++i)
+        if(!frame.IsDynamic(i)&&frame.mvpMapPoints[i]&&!frame.mvbOutlier[i]) ++count;
+    return count;
+}
 
 int System::GetTrackingState()
 {

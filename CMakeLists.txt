@@ -76,6 +76,7 @@ set(CMAKE_LIBRARY_OUTPUT_DIRECTORY ${PROJECT_SOURCE_DIR}/lib)
 add_library(${PROJECT_NAME} SHARED
 src/System.cc
 src/SegObject.cc
+src/DynamicFilter.cc
 src/Tracking.cc
 src/LocalMapping.cc
 src/LoopClosing.cc
@@ -437,3 +438,14 @@ if(realsense2_FOUND)
             Examples_old/Stereo-Inertial/stereo_inertial_realsense_D435i.cc)
     target_link_libraries(stereo_inertial_realsense_D435i_old ${PROJECT_NAME})
 endif()
+
+# Independent mathematical acceptance test: no SLAM threads or vocabulary required.
+add_executable(test_dynamic_filter Examples/Test/test_dynamic_filter.cc src/DynamicFilter.cc)
+target_link_libraries(test_dynamic_filter ${OpenCV_LIBS})
+set_target_properties(test_dynamic_filter PROPERTIES RUNTIME_OUTPUT_DIRECTORY "${PROJECT_SOURCE_DIR}/Examples/Test")
+enable_testing()
+add_test(NAME phase2_math_test1 COMMAND test_dynamic_filter)
+add_executable(test_dynamic_frontend Examples/Test/test_dynamic_frontend.cc)
+target_link_libraries(test_dynamic_frontend ${PROJECT_NAME})
+set_target_properties(test_dynamic_frontend PROPERTIES RUNTIME_OUTPUT_DIRECTORY "${PROJECT_SOURCE_DIR}/Examples/Test")
+add_test(NAME phase2_frontend_invariants COMMAND test_dynamic_frontend)

@@ -75,3 +75,10 @@ Dynamic.SyncSemantic: 1
 Dynamic.ModelPath: "weights/yolo11s-seg.onnx"
 Dynamic.NumThreads: 2
 Dynamic.SegInterval: 3
+
+# Milestone 3 geometry (metres; both switches default off)
+Dynamic.Enable3DDepthCluster: 0
+Dynamic.EnableStaticRecovery: 0
+Dynamic.SceneFlowTh: 0.08
+Dynamic.DepthResidualTh: 0.10
+Dynamic.StaticRecoveryTh: 0.03

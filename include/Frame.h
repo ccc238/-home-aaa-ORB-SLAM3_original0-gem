@@ -58,6 +58,10 @@ public:
 
     // Immutable semantic snapshots for this exact RGB-D frame; empty when disabled/late.
     std::vector<SegObject> mvSegObjects;
+    std::vector<bool> mvbDynamic;
+    cv::Mat mFinalDynMask;
+    bool IsDynamic(size_t i) const { return i < mvbDynamic.size() && mvbDynamic[i]; }
+    void RemoveDynamicMapPoints();
 
     // Copy constructor.
     Frame(const Frame &frame);

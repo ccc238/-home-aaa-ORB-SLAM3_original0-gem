@@ -48,6 +48,22 @@ Tracking::Tracking(System *pSys, ORBVocabulary* pVoc, FrameDrawer *pFrameDrawer,
     mpFrameDrawer(pFrameDrawer), mpMapDrawer(pMapDrawer), mpAtlas(pAtlas), mnLastRelocFrameId(0), time_recently_lost(5.0),
     mnInitialFrameId(0), mbCreatedMap(false), mnFirstFrameId(0), mpCamera2(nullptr), mpLastKeyFrame(static_cast<KeyFrame*>(NULL))
 {
+    cv::FileStorage dynamicSettings(strSettingPath,cv::FileStorage::READ);
+    DynamicFilter::Config dynamicConfig;
+    dynamicConfig.enable_cluster = (int)dynamicSettings["Dynamic.Enable3DDepthCluster"] != 0;
+    dynamicConfig.enable_recovery = (int)dynamicSettings["Dynamic.EnableStaticRecovery"] != 0;
+    auto readThreshold = [&](const char* key,double& value) {
+        if(!dynamicSettings[key].empty()) value=(double)dynamicSettings[key];
+        if(!std::isfinite(value)||value<=0) throw std::invalid_argument(std::string("Invalid dynamic threshold: ")+key);
+    };
+    readThreshold("Dynamic.SceneFlowTh",dynamicConfig.scene_flow_th);
+    readThreshold("Dynamic.DepthResidualTh",dynamicConfig.depth_th);
+    readThreshold("Dynamic.StaticRecoveryTh",dynamicConfig.static_th);
+    if(dynamicConfig.enable_cluster||dynamicConfig.enable_recovery) {
+        if(sensor!=System::RGBD) throw std::invalid_argument("DynamicFilter supports registered pinhole RGB-D only");
+        if((int)dynamicSettings["Dynamic.EnableSemantic"]==0) throw std::invalid_argument("DynamicFilter requires Dynamic.EnableSemantic");
+        mpDynamicFilter.reset(new DynamicFilter(dynamicConfig));
+    }
     // Load camera parameters from settings file
     if(settings){
         newParameterLoader(settings);
@@ -94,6 +110,8 @@ Tracking::Tracking(System *pSys, ORBVocabulary* pVoc, FrameDrawer *pFrameDrawer,
         }
     }
 
+    if(mpDynamicFilter && (std::abs(mDepthMapFactor-1.0f/5000.0f)>1e-8f || mpCamera->GetType()!=GeometricCamera::CAM_PINHOLE))
+        throw std::invalid_argument("DynamicFilter requires pinhole RGB-D with DepthMapFactor=5000.0");
     initID = 0; lastID = 0;
     mbInitWith3KFs = false;
     mnNumDataset = 0;
@@ -1550,6 +1568,7 @@ Sophus::SE3f Tracking::GrabImageRGBD(const cv::Mat &imRGB,const cv::Mat &imD, co
 
 
 
+    if(mpDynamicFilter) mDynamicDepth=imDepth;
     mCurrentFrame.mvSegObjects = std::move(mvCurrentSegObjects);
     mvCurrentSegObjects.clear();
 
@@ -1796,6 +1815,17 @@ void Tracking::ResetFrameIMU()
 
 void Tracking::Track()
 {
+    if(mpDynamicFilter) {
+        cv::Matx44d initial=cv::Matx44d::eye();
+        if(mState==OK && mbVelocity) {
+            const auto matrix=mVelocity.matrix();
+            for(int r=0;r<4;++r) for(int c=0;c<4;++c) initial(r,c)=matrix(r,c);
+        }
+        mDynamicResult=mpDynamicFilter->FilterDynamicKeyPoints(mImGray,mDynamicDepth,
+            mCurrentFrame.mvKeys,mCurrentFrame.mvSegObjects,mK,mDistCoef,mCurrentFrame.mTimeStamp,initial);
+        mCurrentFrame.mvbDynamic=mDynamicResult.dynamic;
+        mCurrentFrame.mFinalDynMask=mDynamicResult.final_mask;
+    }
 
     if (bStepByStep)
     {
@@ -2091,6 +2121,7 @@ void Tracking::Track()
                         {
                             for(int i =0; i<mCurrentFrame.N; i++)
                             {
+                                if(mCurrentFrame.IsDynamic(i)) continue;
                                 if(mCurrentFrame.mvpMapPoints[i] && !mCurrentFrame.mvbOutlier[i])
                                 {
                                     mCurrentFrame.mvpMapPoints[i]->IncreaseFound();
@@ -2224,6 +2255,7 @@ void Tracking::Track()
             // Clean VO matches
             for(int i=0; i<mCurrentFrame.N; i++)
             {
+                if(mCurrentFrame.IsDynamic(i)) continue;
                 MapPoint* pMP = mCurrentFrame.mvpMapPoints[i];
                 if(pMP)
                     if(pMP->Observations()<1)
@@ -2265,6 +2297,7 @@ void Tracking::Track()
             // with those points so we discard them in the frame. Only has effect if lastframe is tracked
             for(int i=0; i<mCurrentFrame.N;i++)
             {
+                if(mCurrentFrame.IsDynamic(i)) continue;
                 if(mCurrentFrame.mvpMapPoints[i] && mCurrentFrame.mvbOutlier[i])
                     mCurrentFrame.mvpMapPoints[i]=static_cast<MapPoint*>(NULL);
             }
@@ -2382,6 +2415,7 @@ void Tracking::StereoInitialization()
         if(!mpCamera2){
             for(int i=0; i<mCurrentFrame.N;i++)
             {
+                if(mCurrentFrame.IsDynamic(i)) continue;
                 float z = mCurrentFrame.mvDepth[i];
                 if(z>0)
                 {
@@ -2664,6 +2698,7 @@ void Tracking::CreateInitialMapMonocular()
 
 void Tracking::CreateMapInAtlas()
 {
+    if(mpDynamicFilter) mpDynamicFilter->Reset();
     mnLastInitFrameId = mCurrentFrame.mnId;
     mpAtlas->CreateNewMap();
     if (mSensor==System::IMU_STEREO || mSensor == System::IMU_MONOCULAR || mSensor == System::IMU_RGBD)
@@ -2732,6 +2767,9 @@ bool Tracking::TrackReferenceKeyFrame()
 
     int nmatches = matcher.SearchByBoW(mpReferenceKF,mCurrentFrame,vpMapPointMatches);
 
+    for(size_t i=0;i<vpMapPointMatches.size();++i) if(mCurrentFrame.IsDynamic(i) && vpMapPointMatches[i]) {
+        vpMapPointMatches[i]=nullptr; --nmatches;
+    }
     if(nmatches<15)
     {
         cout << "TRACK_REF_KF: Less than 15 matches!!\n";
@@ -2751,6 +2789,7 @@ bool Tracking::TrackReferenceKeyFrame()
     int nmatchesMap = 0;
     for(int i =0; i<mCurrentFrame.N; i++)
     {
+        if(mCurrentFrame.IsDynamic(i)) continue;
         //if(i >= mCurrentFrame.Nleft) break;
         if(mCurrentFrame.mvpMapPoints[i])
         {
@@ -2798,6 +2837,7 @@ void Tracking::UpdateLastFrame()
     vDepthIdx.reserve(Nfeat);
     for(int i=0; i<Nfeat;i++)
     {
+        if(mLastFrame.IsDynamic(i)) continue;
         float z = mLastFrame.mvDepth[i];
         if(z>0)
         {
@@ -2856,6 +2896,7 @@ void Tracking::UpdateLastFrame()
 
 bool Tracking::TrackWithMotionModel()
 {
+    mLastFrame.RemoveDynamicMapPoints();
     ORBmatcher matcher(0.9,true);
 
     // Update last frame pose according to its reference keyframe
@@ -2908,6 +2949,7 @@ bool Tracking::TrackWithMotionModel()
             return false;
     }
 
+    mCurrentFrame.RemoveDynamicMapPoints();
     // Optimize frame pose with all matches
     Optimizer::PoseOptimization(&mCurrentFrame);
 
@@ -2915,6 +2957,7 @@ bool Tracking::TrackWithMotionModel()
     int nmatchesMap = 0;
     for(int i =0; i<mCurrentFrame.N; i++)
     {
+        if(mCurrentFrame.IsDynamic(i)) continue;
         if(mCurrentFrame.mvpMapPoints[i])
         {
             if(mCurrentFrame.mvbOutlier[i])
@@ -2958,6 +3001,7 @@ bool Tracking::TrackLocalMap()
 
     UpdateLocalMap();
     SearchLocalPoints();
+    mCurrentFrame.RemoveDynamicMapPoints();
 
     // TOO check outliers before PO
     int aux1 = 0, aux2=0;
@@ -3009,6 +3053,7 @@ bool Tracking::TrackLocalMap()
     // Update MapPoints Statistics
     for(int i=0; i<mCurrentFrame.N; i++)
     {
+        if(mCurrentFrame.IsDynamic(i)) continue;
         if(mCurrentFrame.mvpMapPoints[i])
         {
             if(!mCurrentFrame.mvbOutlier[i])
@@ -3114,6 +3159,7 @@ bool Tracking::NeedNewKeyFrame()
         int N = (mCurrentFrame.Nleft == -1) ? mCurrentFrame.N : mCurrentFrame.Nleft;
         for(int i =0; i<N; i++)
         {
+            if(mCurrentFrame.IsDynamic(i)) continue;
             if(mCurrentFrame.mvDepth[i]>0 && mCurrentFrame.mvDepth[i]<mThDepth)
             {
                 if(mCurrentFrame.mvpMapPoints[i] && !mCurrentFrame.mvbOutlier[i])
@@ -3218,6 +3264,7 @@ bool Tracking::NeedNewKeyFrame()
 
 void Tracking::CreateNewKeyFrame()
 {
+    mCurrentFrame.RemoveDynamicMapPoints();
     if(mpLocalMapper->IsInitializing() && !mpAtlas->isImuInitialized())
         return;
 
@@ -3263,6 +3310,7 @@ void Tracking::CreateNewKeyFrame()
         vDepthIdx.reserve(mCurrentFrame.N);
         for(int i=0; i<N; i++)
         {
+            if(mCurrentFrame.IsDynamic(i)) continue;
             float z = mCurrentFrame.mvDepth[i];
             if(z>0)
             {
@@ -3465,6 +3513,7 @@ void Tracking::UpdateLocalKeyFrames()
     {
         for(int i=0; i<mCurrentFrame.N; i++)
         {
+            if(mCurrentFrame.IsDynamic(i)) continue;
             MapPoint* pMP = mCurrentFrame.mvpMapPoints[i];
             if(pMP)
             {
@@ -3485,6 +3534,7 @@ void Tracking::UpdateLocalKeyFrames()
     {
         for(int i=0; i<mLastFrame.N; i++)
         {
+            if(mLastFrame.IsDynamic(i)) continue;
             // Using lastframe since current frame has not matches yet
             if(mLastFrame.mvpMapPoints[i])
             {
@@ -3781,6 +3831,7 @@ bool Tracking::Relocalization()
 
 void Tracking::Reset(bool bLocMap)
 {
+    if(mpDynamicFilter) mpDynamicFilter->Reset();
     Verbose::PrintMess("System Reseting", Verbose::VERBOSITY_NORMAL);
 
     if(mpViewer)
@@ -3842,6 +3893,7 @@ void Tracking::Reset(bool bLocMap)
 
 void Tracking::ResetActiveMap(bool bLocMap)
 {
+    if(mpDynamicFilter) mpDynamicFilter->Reset();
     Verbose::PrintMess("Active map Reseting", Verbose::VERBOSITY_NORMAL);
     if(mpViewer)
     {

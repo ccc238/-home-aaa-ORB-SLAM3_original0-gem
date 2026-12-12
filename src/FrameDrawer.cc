@@ -47,6 +47,7 @@ cv::Mat FrameDrawer::DrawFrame(float imageScale)
     vector<float> vCurrentDepth;
     float thDepth;
 
+    cv::Mat finalMask;
     Frame currentFrame;
     vector<MapPoint*> vpLocalMap;
     vector<cv::KeyPoint> vMatchesKeys;
@@ -68,6 +69,7 @@ cv::Mat FrameDrawer::DrawFrame(float imageScale)
 
         mIm.copyTo(im);
         semanticObjects = mvSemanticObjects;
+        finalMask = mCurrentFrame.mFinalDynMask;
 
         if(mState==Tracking::NOT_INITIALIZED)
         {
@@ -101,7 +103,12 @@ cv::Mat FrameDrawer::DrawFrame(float imageScale)
         }
     }
 
-    if (!semanticObjects.empty())
+    if (!finalMask.empty()) {
+        if(im.channels()==1) cv::cvtColor(im,im,cv::COLOR_GRAY2BGR);
+        cv::Mat tint=im.clone();
+        tint.setTo(cv::Scalar(0,0,255),finalMask);
+        cv::addWeighted(im,0.6,tint,0.4,0,im);
+    } else if (!semanticObjects.empty())
         im = DrawSegmentationOverlay(im, semanticObjects);
 
     if(imageScale != 1.f)

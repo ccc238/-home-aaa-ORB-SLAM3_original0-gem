@@ -17,6 +17,7 @@
 */
 
 #include "Frame.h"
+#include "StaticBoW.h"
 
 #include "G2oTypes.h"
 #include "MapPoint.h"
@@ -73,6 +74,8 @@ Frame::Frame(const Frame &frame)
      mTcw(frame.mTcw), mbHasPose(false), mbHasVelocity(false)
 {
     mvSegObjects = frame.mvSegObjects;
+    mvbDynamic = frame.mvbDynamic;
+    mFinalDynMask = frame.mFinalDynMask.clone();
     for(int i=0;i<FRAME_GRID_COLS;i++)
         for(int j=0; j<FRAME_GRID_ROWS; j++){
             mGrid[i][j]=frame.mGrid[i][j];
@@ -699,6 +702,7 @@ vector<size_t> Frame::GetFeaturesInArea(const float &x, const float  &y, const f
 
             for(size_t j=0, jend=vCell.size(); j<jend; j++)
             {
+                if (IsDynamic(vCell[j])) continue;
                 const cv::KeyPoint &kpUn = (Nleft == -1) ? mvKeysUn[vCell[j]]
                                                          : (!bRight) ? mvKeys[vCell[j]]
                                                                      : mvKeysRight[vCell[j]];
@@ -736,10 +740,22 @@ bool Frame::PosInGrid(const cv::KeyPoint &kp, int &posX, int &posY)
 }
 
 
+void Frame::RemoveDynamicMapPoints()
+{
+    for(size_t i=0;i<mvpMapPoints.size();++i) if(IsDynamic(i)) {
+        mvpMapPoints[i]=nullptr;
+        if(i<mvbOutlier.size()) mvbOutlier[i]=false;
+    }
+}
+
 void Frame::ComputeBoW()
 {
     if(mBowVec.empty())
     {
+        if (!mvbDynamic.empty()) {
+            ComputeStaticBoW(mpORBvocabulary,mDescriptors,mvbDynamic,mBowVec,mFeatVec);
+            return;
+        }
         vector<cv::Mat> vCurrentDesc = Converter::toDescriptorVector(mDescriptors);
         mpORBvocabulary->transform(vCurrentDesc,mBowVec,mFeatVec,4);
     }

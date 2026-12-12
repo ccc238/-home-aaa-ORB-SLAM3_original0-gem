@@ -109,3 +109,7 @@ Thirdparty/Sophus/build/
 
 Examples/Test/test_semantic_thread
 Examples/Test/test_semantic_rgbd
+
+Examples/Test/test_dynamic_filter
+
+Examples/Test/test_dynamic_frontend

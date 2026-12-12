@@ -40,6 +40,7 @@
 #include "ImuTypes.h"
 #include "Settings.h"
 #include "SemanticThread.h"
+#include "DynamicFilter.h"
 
 
 namespace ORB_SLAM3
@@ -175,6 +176,8 @@ public:
     // Information from most recent processed frame
     // You can call this right after TrackMonocular (or stereo or RGBD)
     int GetTrackingState();
+    DynamicFilter::Result GetDynamicResult() const;
+    int GetStaticInliers() const;
     std::vector<MapPoint*> GetTrackedMapPoints();
     std::vector<cv::KeyPoint> GetTrackedKeyPointsUn();
 

@@ -17,6 +17,7 @@
 */
 
 #include "KeyFrame.h"
+#include "StaticBoW.h"
 #include "Converter.h"
 #include "ImuTypes.h"
 #include<mutex>
@@ -61,6 +62,8 @@ KeyFrame::KeyFrame(Frame &F, Map *pMap, KeyFrameDatabase *pKFDB):
     mvLeftToRightMatch(F.mvLeftToRightMatch),mvRightToLeftMatch(F.mvRightToLeftMatch), mTlr(F.GetRelativePoseTlr()),
     mvKeysRight(F.mvKeysRight), NLeft(F.Nleft), NRight(F.Nright), mTrl(F.GetRelativePoseTrl()), mnNumberOfOpt(0), mbHasVelocity(false)
 {
+    mvbDynamic = F.mvbDynamic;
+    for(size_t i=0;i<mvpMapPoints.size();++i) if(IsDynamic(i)) mvpMapPoints[i]=nullptr;
     for (const auto& object : F.mvSegObjects) {
         if (!object.is_prior_dynamic) {
             mvStaticObjects.push_back(object);
@@ -105,6 +108,10 @@ void KeyFrame::ComputeBoW()
 {
     if(mBowVec.empty() || mFeatVec.empty())
     {
+        if (!mvbDynamic.empty()) {
+            ComputeStaticBoW(mpORBvocabulary,mDescriptors,mvbDynamic,mBowVec,mFeatVec);
+            return;
+        }
         vector<cv::Mat> vCurrentDesc = Converter::toDescriptorVector(mDescriptors);
         // Feature vector associate features with nodes in the 4th level (from leaves up)
         // We assume the vocabulary tree has 6 levels, change the 4 otherwise
@@ -738,6 +745,7 @@ vector<size_t> KeyFrame::GetFeaturesInArea(const float &x, const float &y, const
             const vector<size_t> vCell = (!bRight) ? mGrid[ix][iy] : mGridRight[ix][iy];
             for(size_t j=0, jend=vCell.size(); j<jend; j++)
             {
+                if (IsDynamic(vCell[j])) continue;
                 const cv::KeyPoint &kpUn = (NLeft == -1) ? mvKeysUn[vCell[j]]
                                                          : (!bRight) ? mvKeys[vCell[j]]
                                                                      : mvKeysRight[vCell[j]];
