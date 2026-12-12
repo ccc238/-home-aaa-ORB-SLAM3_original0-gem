@@ -67,9 +67,18 @@ $$|\mathcal P_i|\ge8\quad\text{且}\quad\operatorname{median}_{k\in\mathcal P_i}
 
 1. **动态遮挡率**：
    $$r_{\text{occ}} = \frac{\text{countNonZero}(\texttt{mFinalDynMask})}{W \times H}$$
-2. **补偿触发条件**：$r_{\text{occ}} > \theta_{\text{occ}}$（默认 $0.35$）**或** 剩余静态特征点数 $N_{\text{static}} < N_{\min}$（默认 $250$）。
-3. **自适应 FAST 阈值**：
-   $$\text{th}_{\text{ini}}' = \max\!\left(5,\; \lfloor \text{th}_{\text{ini}} \cdot (1 - r_{\text{occ}}) \rfloor\right), \quad \text{th}_{\text{min}}' = \max\!\left(3,\; \lfloor \text{th}_{\text{min}} \cdot (1 - r_{\text{occ}}) \rfloor\right)$$
+2. **分层补偿触发条件**（仅在 `Dynamic.EnableOcclusionComp=1` 时）：
+   $$N_{\text{static}}<N_{\min}\quad\text{或}\quad(r_{\text{occ}}>\theta_{\text{occ}}\ \text{且}\ N_{\text{static}}<N_{\text{occ}}).$$
+   默认 `MinStaticFeatures=250`、`OcclusionRatioTh=0.35`、`OccTriggerStaticTh=400`；等号不触发对应条件。$N_{\text{static}}$ 为动态过滤后、补偿前的原生静态候选点数。
+3. **自适应 FAST 阈值**（保持不变）：
+   $$\text{th}_{\text{ini}}' = \max\!\left(5,\; \lfloor \text{th}_{\text{ini}} \cdot (1 - r_{\text{occ}}) \rfloor\right), \quad \text{th}_{\text{min}}' = \max\!\left(3,\; \lfloor \text{th}_{\text{min}} \cdot (1 - r_{\text{occ}}) \rfloor\right).$$
+4. **受控预算与有效深度**：默认 `CompTargetStatic=450`，追加数量上限
+   $$N_{\text{add}}\le\max(0,450-N_{\text{static}}).$$
+   四叉树均匀分配中优选高响应候选；必须在分配前排除无效 RGB-D 深度，仅保留原始注册像素处 $0.2\le D\le6.0\mathrm m$、有限值的补偿点。深度已经除以 5000，不能重复缩放。
+5. **原图尺度安全边距**：令 $S=\sim\texttt{mFinalDynMask}$，在原图上按默认 `CompMaskMargin=6` 像素轻度腐蚀静态区，再映射到各金字塔层；取消每层 47×47 腐蚀。当 $r_{\text{occ}}>0.70$，有效边距为 0，直接用最终动态掩码判断关键点中心。原生 ORB 图像边界保护仍保留，不要求整块描述子都在静态掩码内。
+6. **位姿优化补偿点降权**：`Frame.mnOrigN` 记录追加前的原生特征总数（含动态候选），$i\ge\texttt{mnOrigN}$ 标记补偿点；拷贝 Frame 时保留该边界及权重。默认 `CompInfoWeight=0.5`，仅在 `Optimizer::PoseOptimization()` 中将相应观测的信息矩阵乘以该权重：
+   $$\Omega_i'=\begin{cases}\Omega_i,& i<\texttt{mnOrigN},\\w_{\text{comp}}\Omega_i,& i\ge\texttt{mnOrigN}.\end{cases}$$
+   原生点权重为 1，单目/虚拟右目等边类型均按同一索引判定；不修改 BA 方程或 M3 残差、stride、深度生长规则。补偿默认关闭，未触发时不额外提取。
 
 ---
 

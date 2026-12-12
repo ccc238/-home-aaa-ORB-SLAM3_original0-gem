@@ -76,6 +76,17 @@ Tracking::Tracking(System *pSys, ORBVocabulary* pVoc, FrameDrawer *pFrameDrawer,
     if(!std::isfinite(mOcclusionRatioTh)||mOcclusionRatioTh<0||mOcclusionRatioTh>1)
         throw std::invalid_argument("Invalid Dynamic.OcclusionRatioTh");
     readPositiveInt("Dynamic.MinStaticFeatures",mMinStaticFeatures);
+    readPositiveInt("Dynamic.OccTriggerStaticTh",mOccTriggerStaticTh);
+    readPositiveInt("Dynamic.CompTargetStatic",mCompTargetStatic);
+    if(!dynamicSettings["Dynamic.CompMaskMargin"].empty()) {
+        const double margin=(double)dynamicSettings["Dynamic.CompMaskMargin"];
+        if(!std::isfinite(margin)||margin<0||margin!=std::floor(margin)||margin>1000)
+            throw std::invalid_argument("Invalid Dynamic.CompMaskMargin");
+        mCompMaskMargin=int(margin);
+    }
+    if(!dynamicSettings["Dynamic.CompInfoWeight"].empty()) mCompInfoWeight=(double)dynamicSettings["Dynamic.CompInfoWeight"];
+    if(!std::isfinite(mCompInfoWeight)||mCompInfoWeight<=0||mCompInfoWeight>1)
+        throw std::invalid_argument("Invalid Dynamic.CompInfoWeight");
     if(mbOcclusionComp && (sensor!=System::RGBD || !(dynamicConfig.enable_cluster||dynamicConfig.enable_recovery)))
         throw std::invalid_argument("Occlusion compensation requires RGB-D DynamicFilter final masks");
     if(dynamicConfig.enable_cluster||dynamicConfig.enable_recovery) {
@@ -1842,7 +1853,13 @@ void Tracking::Track()
         const int n_static=mCurrentFrame.N-std::count(mCurrentFrame.mvbDynamic.begin(),mCurrentFrame.mvbDynamic.end(),true);
         const auto plan=ORBextractor::PlanCompensation(mCurrentFrame.mFinalDynMask,n_static,
             mbOcclusionComp,mOcclusionRatioTh,mMinStaticFeatures,
-            mpORBextractorLeft->GetIniFAST(),mpORBextractorLeft->GetMinFAST());
+            mpORBextractorLeft->GetIniFAST(),mpORBextractorLeft->GetMinFAST(),
+            mOccTriggerStaticTh,mCompTargetStatic,mCompMaskMargin);
+        mCurrentFrame.mCompInfoWeight=mCompInfoWeight;
+        mDynamicResult.compensation_budget=plan.budget;
+        mDynamicResult.compensation_margin=plan.margin;
+        mDynamicResult.compensation_weight=mCompInfoWeight;
+        mDynamicResult.original_features=mCurrentFrame.mnOrigN;
         mDynamicResult.occlusion_ratio=plan.ratio;
         mDynamicResult.static_before=mDynamicResult.static_after=n_static;
         mDynamicResult.compensation_triggered=plan.triggered;
@@ -1850,9 +1867,10 @@ void Tracking::Track()
         if(plan.triggered) {
             const auto start=std::chrono::steady_clock::now();
             mDynamicResult.compensated_features=mCurrentFrame.AppendStaticRGBDFeatures(
-                mImGray,mDynamicDepth,plan.ini,plan.min);
+                mImGray,mDynamicDepth,plan.ini,plan.min,mCompTargetStatic,plan.margin);
             mDynamicResult.compensation_ms=std::chrono::duration<double,std::milli>(
                 std::chrono::steady_clock::now()-start).count();
+            mDynamicResult.compensated_depths.assign(mCurrentFrame.mvDepth.begin()+mCurrentFrame.mnOrigN,mCurrentFrame.mvDepth.end());
             mDynamicResult.static_after+=mDynamicResult.compensated_features;
             mDynamicResult.dynamic=mCurrentFrame.mvbDynamic;
         }

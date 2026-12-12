@@ -27,17 +27,22 @@ int main(int argc,char** argv) {
         auto parameter=[&](const char* key) {return (double)config[prefix+key];};
         cv::Mat visualK=(cv::Mat_<double>(3,3)<<parameter("fx"),0,parameter("cx"),0,parameter("fy"),parameter("cy"),0,0,1);
         cv::Mat visualDist=(cv::Mat_<double>(1,5)<<parameter("k1"),parameter("k2"),parameter("p1"),parameter("p2"),parameter("k3"));
+        // Native RGB-D v1 settings leave Frame.mDistCoef zero: these "Un"
+        // keypoints are already in input-image coordinates. Do not distort again.
+        const bool raw_rgbd_coordinates=!config["File.version"].empty() && std::string(config["File.version"])=="1.0";
+        if(raw_rgbd_coordinates) visualDist.setTo(0);
         const bool enabled=!config["Dynamic.EnableSemantic"].empty() && (int)config["Dynamic.EnableSemantic"]!=0;
         const bool sync=config["Dynamic.SyncSemantic"].empty() || (int)config["Dynamic.SyncSemantic"]!=0;
         std::ifstream association(argv[4]);
         if(!association) throw std::runtime_error("Cannot open association");
         std::ofstream csv(std::string(argv[5])+"/frames.csv");
         if(!csv) throw std::runtime_error("Create output_dir before running");
-        csv << "input_id,timestamp,tracking_state,semantic_frame_id,semantic_timestamp,inferred,semantic_ms,objects,dynamic_pixels,static_inliers,filtered_features,recovered_objects,recovered_features,pose_valid,pose_inliers,valid_matches,seed_cells,unknown_clusters,unknown_pixels,geometry_frame_id,reference_frame_id,reference_age,reference_dt,growth_pixels,occlusion_ratio,compensation_triggered,static_before,static_after,compensated_features,compensation_ms,compensation_ini,compensation_min\n";
+        csv << "input_id,timestamp,tracking_state,semantic_frame_id,semantic_timestamp,inferred,semantic_ms,objects,dynamic_pixels,static_inliers,filtered_features,recovered_objects,recovered_features,pose_valid,pose_inliers,valid_matches,seed_cells,unknown_clusters,unknown_pixels,geometry_frame_id,reference_frame_id,reference_age,reference_dt,growth_pixels,occlusion_ratio,compensation_triggered,static_before,static_after,compensated_features,compensation_ms,compensation_ini,compensation_min,compensation_budget,compensation_margin,compensation_weight,original_features\n";
         ORB_SLAM3::System slam(argv[1],argv[2],ORB_SLAM3::System::RGBD,viewer);
         bool saved_inference=false,saved_flow=false;
         uint64_t last_visual=0;
         int frames=0,best_unknown=0;
+        size_t mask_points_checked=0,mask_audit_reset_frames=0;
         std::string line;
         const auto start=std::chrono::steady_clock::now();
         while(std::getline(association,line) && (limit==0 || frames<limit)) {
@@ -75,6 +80,24 @@ int main(int argc,char** argv) {
                 }
             } else csv << ",,,,,";
             const auto geometry=slam.GetDynamicResult();
+            if(geometry.compensated_depths.size()!=size_t(geometry.compensated_features))
+                throw std::runtime_error("Compensation depth count mismatch");
+            for(float d:geometry.compensated_depths) if(!std::isfinite(d)||d<.2f||d>6.f)
+                throw std::runtime_error("Invalid compensated RGB-D depth");
+            for(size_t i=geometry.original_features;i<geometry.dynamic.size();++i)
+                if(geometry.dynamic[i]) throw std::runtime_error("Compensation point marked dynamic");
+            if(raw_rgbd_coordinates && geometry.compensated_features>0) {
+                const auto raw_keys=slam.GetTrackedKeyPointsUn();
+                if(raw_keys.size()==geometry.dynamic.size()) {
+                    for(size_t i=geometry.original_features;i<raw_keys.size();++i) {
+                        const auto point=raw_keys[i].pt;
+                        if(geometry.final_mask.at<uchar>(int(point.y),int(point.x)) ||
+                           geometry.final_mask.at<uchar>(cvRound(point.y),cvRound(point.x)))
+                            throw std::runtime_error("Compensation entered final dynamic mask");
+                        ++mask_points_checked;
+                    }
+                } else ++mask_audit_reset_frames;
+            }
             auto map_points=slam.GetTrackedMapPoints();
             int filtered=0;
             for(size_t i=0;i<geometry.dynamic.size();++i) if(geometry.dynamic[i]) {
@@ -89,7 +112,9 @@ int main(int argc,char** argv) {
                 << ',' << geometry.reference_dt << ',' << geometry.growth_pixels
                 << ',' << geometry.occlusion_ratio << ',' << geometry.compensation_triggered
                 << ',' << geometry.static_before << ',' << geometry.static_after << ',' << geometry.compensated_features
-                << ',' << geometry.compensation_ms << ',' << geometry.compensation_ini << ',' << geometry.compensation_min << '\n';
+                << ',' << geometry.compensation_ms << ',' << geometry.compensation_ini << ',' << geometry.compensation_min
+                << ',' << geometry.compensation_budget << ',' << geometry.compensation_margin << ',' << geometry.compensation_weight
+                << ',' << geometry.original_features << '\n';
             const int unknown_pixels=geometry.unknown_mask.empty()?0:cv::countNonZero(geometry.unknown_mask);
             const bool new_unknown_peak=unknown_pixels>best_unknown;
             best_unknown=std::max(best_unknown,unknown_pixels);
@@ -110,12 +135,16 @@ int main(int argc,char** argv) {
                 }
                 for(size_t i=0;i<keys.size();++i) cv::circle(visual,keys[i].pt,1,
                     i<geometry.dynamic.size()&&geometry.dynamic[i]?cv::Scalar(0,0,255):
-                    (i>=geometry.dynamic.size()-geometry.compensated_features?cv::Scalar(255,255,0):cv::Scalar(0,255,0)),-1);
+                    ((geometry.compensated_features>0 && i>=size_t(geometry.original_features) && i<size_t(geometry.original_features+geometry.compensated_features))?cv::Scalar(255,255,0):cv::Scalar(0,255,0)),-1);
                 std::ofstream features(std::string(argv[5])+"/features_"+std::to_string(frames)+".csv");
-                features << "index,raw_u,raw_v,dynamic,has_mappoint,compensated\n";
+                features << std::setprecision(9);
+                features << "index,raw_u,raw_v,dynamic,has_mappoint,compensated,depth_m,pose_info_weight\n";
                 for(size_t i=0;i<keys.size();++i) features << i << ',' << keys[i].pt.x << ',' << keys[i].pt.y << ','
                     << (i<geometry.dynamic.size()&&geometry.dynamic[i]) << ',' << (i<map_points.size()&&map_points[i]!=nullptr)
-                    << ',' << (i>=geometry.dynamic.size()-geometry.compensated_features) << '\n';
+                    << ',' << ((geometry.compensated_features>0 && i>=size_t(geometry.original_features) && i<size_t(geometry.original_features+geometry.compensated_features)))
+                    << ',' << (i>=size_t(geometry.original_features) && i-size_t(geometry.original_features)<geometry.compensated_depths.size()?
+                               geometry.compensated_depths[i-geometry.original_features]:-1.0f)
+                    << ',' << ((geometry.compensated_features>0 && i>=size_t(geometry.original_features) && i<size_t(geometry.original_features+geometry.compensated_features))?geometry.compensation_weight:1.0) << '\n';
                 std::ofstream instances(std::string(argv[5])+"/instances_"+std::to_string(frames)+".csv");
                 instances << "class_id,x,y,width,height,valid_matches,median_e3d,recovered\n";
                 for(const auto& object:geometry.instance_motion) instances << object.class_id << ',' << object.bbox.x << ',' << object.bbox.y
@@ -151,7 +180,8 @@ int main(int argc,char** argv) {
         text << "frames=" << frames << " elapsed_seconds=" << seconds << "\nsubmitted=" << stats.submitted
              << " processed=" << stats.processed << " dropped=" << stats.dropped << " failed=" << stats.failed
              << " inferences=" << stats.inferences << " propagations=" << stats.propagations
-             << " max_pending=" << stats.max_pending << "\nShutdown returned; worker joined. PASS\n";
+             << " max_pending=" << stats.max_pending << "\nmask_points_checked=" << mask_points_checked
+             << " mask_audit_reset_frames=" << mask_audit_reset_frames << "\nShutdown returned; worker joined. PASS\n";
         summary << text.str(); std::cout << text.str();
         return 0;
     } catch(const std::exception& error) {

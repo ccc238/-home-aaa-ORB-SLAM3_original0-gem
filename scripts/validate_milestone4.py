@@ -20,7 +20,7 @@ SCENES = {
 
 def main():
     p=argparse.ArgumentParser(description=__doc__)
-    p.add_argument('--output',type=Path,default=ROOT/'results/milestone4')
+    p.add_argument('--output',type=Path,default=ROOT/'results/milestone4_revision')
     p.add_argument('--datasets',type=Path,default=Path('/home/aaa/Datasets'))
     p.add_argument('--scenes',nargs='+',choices=list(SCENES),default=list(SCENES))
     p.add_argument('--switches',nargs='+',type=int,choices=[0,1],default=[0,1])
@@ -29,7 +29,9 @@ def main():
     a=p.parse_args();a.output.mkdir(parents=True,exist_ok=True)
     evo=Path('/home/aaa/.venvs/orbslam-evo/bin/evo_ape')
     manifest={f:hashlib.sha256((ROOT/f).read_bytes()).hexdigest() for f in
-        ['orb_slam3公式.md','gem1.md','weights/yolo11s-seg.onnx','src/ORBextractor.cc','src/Frame.cc','src/Tracking.cc']}
+        ['orb_slam3公式.md','gem1.md','weights/yolo11s-seg.onnx','src/ORBextractor.cc','src/Frame.cc','src/Tracking.cc','src/Optimizer.cc','src/DynamicFilter.cc',
+         'include/Frame.h','include/ORBextractor.h','Examples/Test/test_semantic_rgbd.cc',
+         'Examples/RGB-D/TUM3.yaml','Examples/RGB-D/Bonn.yaml','lib/libORB_SLAM3.so','Examples/Test/test_semantic_rgbd']}
     (a.output/'input_sha256.json').write_text(json.dumps(manifest,indent=2,ensure_ascii=False)+'\n')
     for scene in a.scenes:
         dataset,name=SCENES[scene];sequence=a.datasets/dataset/name
@@ -71,8 +73,12 @@ def main():
             }
             for row in rows:
                 ratio=float(row['occlusion_ratio']);n=int(row['static_before'])
-                assert (row['compensation_triggered']=='1')==bool(switch and (ratio>.35 or n<250))
+                assert (row['compensation_triggered']=='1')==bool(switch and (n<250 or (ratio>.35 and n<400)))
                 assert int(row['static_after'])==n+int(row['compensated_features'])
+                assert int(row['compensation_budget'])==max(0,450-n)
+                assert int(row['compensated_features'])<=max(0,450-n)
+                assert int(row['compensation_margin'])==(0 if ratio>.70 else 6)
+                assert float(row['compensation_weight'])==.5
                 if row['compensation_triggered']=='0':assert float(row['compensation_ms'])==0 and int(row['compensated_features'])==0
             (directory/'metrics.json').write_text(json.dumps(summary,indent=2)+'\n')
             print(directory.name,'ATE=',summary['ate']['rmse'],'inliers=',summary['static_inliers']['mean'],

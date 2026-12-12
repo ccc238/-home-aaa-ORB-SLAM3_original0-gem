@@ -145,6 +145,8 @@ public:
     bool mbOcclusionComp=false;
     double mOcclusionRatioTh=0.35;
     int mMinStaticFeatures=250;
+    int mOccTriggerStaticTh=400, mCompTargetStatic=450, mCompMaskMargin=6;
+    double mCompInfoWeight=0.5;
     Frame mCurrentFrame;
     Frame mLastFrame;
 

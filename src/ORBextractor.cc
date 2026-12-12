@@ -1169,24 +1169,35 @@ namespace ORB_SLAM3
 
     ORBextractor::CompensationPlan ORBextractor::PlanCompensation(
         const cv::Mat& mask, int n_static, bool enabled, double threshold,
-        int min_static, int ini, int min)
+        int min_static, int ini, int min, int occ_static_threshold, int target_static, int mask_margin)
     {
         CV_Assert(mask.empty() || mask.type()==CV_8UC1);
         CompensationPlan plan;
         plan.ratio=mask.empty()?0.0:double(cv::countNonZero(mask))/double(mask.total());
-        plan.triggered=enabled && (plan.ratio>threshold || n_static<min_static);
+        plan.triggered=enabled && (n_static<min_static || (plan.ratio>threshold && n_static<occ_static_threshold));
+        plan.budget=std::max(0,target_static-n_static);
+        plan.margin=plan.ratio>0.70?0:mask_margin;
         plan.ini=std::max(5,static_cast<int>(std::floor(ini*(1.0-plan.ratio))));
         plan.min=std::max(3,static_cast<int>(std::floor(min*(1.0-plan.ratio))));
         return plan;
     }
 
-    void ORBextractor::ExtractCompensate(cv::InputArray input, const cv::Mat& mask,
+    cv::Mat ORBextractor::CompensationMask(const cv::Mat& dynamic_mask, int margin)
+    {
+        CV_Assert(dynamic_mask.type()==CV_8UC1 && margin>=0);
+        cv::Mat safe;cv::bitwise_not(dynamic_mask,safe);
+        if(margin>0) cv::erode(safe,safe,cv::getStructuringElement(cv::MORPH_ELLIPSE,
+            cv::Size(2*margin+1,2*margin+1)),cv::Point(-1,-1),1,cv::BORDER_CONSTANT,cv::Scalar(0));
+        return safe;
+    }
+
+    void ORBextractor::ExtractCompensate(cv::InputArray input, const cv::Mat& mask, const cv::Mat& depth,
         std::vector<cv::KeyPoint>& keys, cv::OutputArray output, int target,
         int ini, int min, const std::vector<cv::KeyPoint>& existing)
     {
         keys.clear(); output.release();
         const cv::Mat image=input.getMat();
-        CV_Assert(image.type()==CV_8UC1 && mask.type()==CV_8UC1 && image.size()==mask.size());
+        CV_Assert(image.type()==CV_8UC1 && mask.type()==CV_8UC1 && image.size()==mask.size() && depth.type()==CV_32FC1 && depth.size()==image.size());
         if(target<=0 || cv::countNonZero(mask)==0) return;
         cv::Mat available(image.size(),CV_8UC1,cv::Scalar(255));
         for(const auto& key:existing) cv::circle(available,key.pt,5,cv::Scalar(0),-1);
@@ -1201,14 +1212,10 @@ namespace ORB_SLAM3
             assigned+=budget;
             if(budget<=0) continue;
             const auto& pyramid=mvImagePyramid[level];
-            // A descriptor/orientation patch, not just its center, must be static.
-            // Resize conservatively: a coarse pixel is safe only if its source is safe.
-            cv::Mat safeFloat,safe;
-            mask.convertTo(safeFloat,CV_32F,1.0/255.0);
-            cv::resize(safeFloat,safeFloat,pyramid.size(),0,0,cv::INTER_AREA);
-            cv::compare(safeFloat,1.0-1e-6,safe,cv::CMP_GE);
-            cv::erode(safe,safe,cv::getStructuringElement(cv::MORPH_ELLIPSE,cv::Size(47,47)),
-                      cv::Point(-1,-1),1,cv::BORDER_CONSTANT,cv::Scalar(0));
+            // Margin has already been applied once at original image scale.
+            // Extreme occlusion uses only the final-mask center test (margin zero).
+            cv::Mat safe;
+            cv::resize(mask,safe,pyramid.size(),0,0,cv::INTER_AREA);
             const int border=EDGE_THRESHOLD;
             const int maxX=pyramid.cols-border,maxY=pyramid.rows-border;
             if(maxX<=border || maxY<=border) continue;
@@ -1223,9 +1230,13 @@ namespace ORB_SLAM3
                     points.erase(std::remove_if(points.begin(),points.end(),[&](const cv::KeyPoint& key) {
                         const int px=cvRound((key.pt.x+x)*mvScaleFactor[level]);
                         const int py=cvRound((key.pt.y+y)*mvScaleFactor[level]);
-                        return safe.at<uchar>(cvRound(key.pt.y)+y,cvRound(key.pt.x)+x)!=255 ||
-                            px<0 || py<0 || px>=mask.cols || py>=mask.rows ||
-                            mask.at<uchar>(py,px)!=255 || available.at<uchar>(py,px)==0;
+                        const int dx=int((key.pt.x+x)*mvScaleFactor[level]);
+                        const int dy=int((key.pt.y+y)*mvScaleFactor[level]);
+                        return px<0 || py<0 || px>=mask.cols || py>=mask.rows ||
+                            mask.at<uchar>(py,px)!=255 || mask.at<uchar>(dy,dx)!=255 ||
+                            available.at<uchar>(py,px)==0 ||
+                            !std::isfinite(depth.at<float>(dy,dx)) ||
+                            depth.at<float>(dy,dx)<0.2f || depth.at<float>(dy,dx)>6.0f;
                     }),points.end());
                 };
                 collect(ini);

@@ -4,6 +4,7 @@
 #include "CameraModels/Pinhole.h"
 #include <iostream>
 #include <stdexcept>
+#include <memory>
 using namespace ORB_SLAM3;
 int main() {
  try {
@@ -55,9 +56,40 @@ int main() {
         const auto indices=frame.GetFeaturesInArea(frame.mvKeysUn[i].pt.x,frame.mvKeysUn[i].pt.y,1);
         if(std::count(indices.begin(),indices.end(),i)!=1) throw std::runtime_error("Appended point missing/duplicated in grid");
     }
+    if(frame.mnOrigN!=old_n || frame.PoseInformationScale(old_n-1)!=1 || frame.PoseInformationScale(old_n)!=.5f)
+        throw std::runtime_error("Compensated information scale boundary");
+    Frame weighted_copy(frame);
+    if(weighted_copy.mnOrigN!=old_n || weighted_copy.PoseInformationScale(old_n)!=.5f)
+        throw std::runtime_error("Frame copy lost compensation metadata");
     frame.ComputeBoW();
     for(const auto& node:frame.mFeatVec) for(unsigned int index:node.second)
         if(index>=unsigned(frame.N)||frame.IsDynamic(index)) throw std::runtime_error("Appended BoW invalid");
-    std::cout<<"BoW original-index mapping, Frame copy isolation, empty optimizer PASS\n";return 0;
+    // A biased compensated observation must influence the optimized pose less
+    // at weight .5 than at weight 1, for both mono and virtual-stereo edges.
+    for(bool stereo : {false,true}) {
+        Frame synthetic(frame);synthetic.N=40;synthetic.mnOrigN=20;
+        synthetic.mvKeysUn.resize(40);synthetic.mvuRight.resize(40);
+        synthetic.mvbDynamic.assign(40,false);synthetic.mvbOutlier.assign(40,false);
+        synthetic.mvpMapPoints.resize(40);
+        std::vector<std::unique_ptr<MapPoint>> points;
+        for(int i=0;i<40;++i) {
+            const int j=i%20;const float z=2.0f+.15f*(j%3);
+            const Eigen::Vector3f point((j%5-2)*.2f,(j/5-1.5f)*.2f,z);
+            points.emplace_back(new MapPoint());points.back()->SetWorldPos(point);
+            synthetic.mvpMapPoints[i]=points.back().get();
+            const float u=500*point.x()/z+320+(i>=20?2:0);
+            synthetic.mvKeysUn[i]=cv::KeyPoint(u,500*point.y()/z+240,8);
+            synthetic.mvuRight[i]=stereo?u-40/z:-1;
+        }
+        auto solve=[&](float weight) {
+            synthetic.SetPose(Sophus::SE3f());synthetic.mCompInfoWeight=weight;
+            if(Optimizer::PoseOptimization(&synthetic)!=40) throw std::runtime_error("Synthetic weighted pose inliers");
+            const Eigen::Vector3f transformed=synthetic.GetPose()*Eigen::Vector3f(0,0,2.5f);
+            return std::abs(500*transformed.x()/transformed.z());
+        };
+        const float unweighted=solve(1),weighted=solve(.5f);
+        if(!(unweighted>.5f && weighted<.9f*unweighted)) throw std::runtime_error("Pose optimizer failed to downweight compensated edges");
+    }
+    std::cout<<"BoW original-index mapping, Frame copy isolation, weighted mono/stereo pose optimizer PASS\n";return 0;
  } catch(const std::exception& e) {std::cerr<<"FAIL: "<<e.what()<<'\n';return 1;}
 }

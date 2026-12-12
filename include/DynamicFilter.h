@@ -38,6 +38,9 @@ public:
         double occlusion_ratio=0, compensation_ms=0;
         int static_before=0, static_after=0, compensated_features=0;
         int compensation_ini=0, compensation_min=0;
+        int compensation_budget=0, compensation_margin=0, original_features=0;
+        double compensation_weight=0.5;
+        std::vector<float> compensated_depths;
     };
     explicit DynamicFilter(const Config& config);
     static bool ValidDepth(double d);

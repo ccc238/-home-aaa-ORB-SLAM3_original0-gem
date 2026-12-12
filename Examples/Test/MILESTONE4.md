@@ -1,3 +1,6 @@
+> Historical M4 snapshot: `1eba567`. For the controlled-budget revision see
+> [MILESTONE4_REVISION.md](MILESTONE4_REVISION.md). Original results are preserved.
+
 # Milestone 4: static feature compensation under dynamic occlusion
 
 Authority: root `orb_slam3公式.md` §2.4. M3 revision baseline: `1df9e3b`.

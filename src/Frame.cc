@@ -75,6 +75,7 @@ Frame::Frame(const Frame &frame)
 {
     mvSegObjects = frame.mvSegObjects;
     mvbDynamic = frame.mvbDynamic;
+    mnOrigN=frame.mnOrigN;mCompInfoWeight=frame.mCompInfoWeight;
     mFinalDynMask = frame.mFinalDynMask.clone();
     for(int i=0;i<FRAME_GRID_COLS;i++)
         for(int j=0; j<FRAME_GRID_ROWS; j++){
@@ -134,6 +135,7 @@ Frame::Frame(const cv::Mat &imLeft, const cv::Mat &imRight, const double &timeSt
 #endif
 
     N = mvKeys.size();
+    mnOrigN=N;
     if(mvKeys.empty())
         return;
 
@@ -232,6 +234,7 @@ Frame::Frame(const cv::Mat &imGray, const cv::Mat &imDepth, const double &timeSt
 
 
     N = mvKeys.size();
+    mnOrigN=N;
 
     if(mvKeys.empty())
         return;
@@ -321,6 +324,7 @@ Frame::Frame(const cv::Mat &imGray, const double &timeStamp, ORBextractor* extra
 
 
     N = mvKeys.size();
+    mnOrigN=N;
     if(mvKeys.empty())
         return;
 
@@ -749,17 +753,18 @@ void Frame::RemoveDynamicMapPoints()
 }
 
 int Frame::AppendStaticRGBDFeatures(const cv::Mat& gray, const cv::Mat& depth,
-                                  int ini_fast, int min_fast)
+                                  int ini_fast, int min_fast, int target_static, int mask_margin)
 {
     CV_Assert(Nleft==-1 && !mFinalDynMask.empty() && mFinalDynMask.size()==gray.size());
     int n_static=0;
     std::vector<cv::KeyPoint> existing;
     for(int i=0;i<N;++i) if(!IsDynamic(i)) {++n_static;existing.push_back(mvKeys[i]);}
-    cv::Mat safe;cv::bitwise_not(mFinalDynMask,safe);
+    cv::Mat safe=ORBextractor::CompensationMask(mFinalDynMask,mask_margin);
     std::vector<cv::KeyPoint> extra;cv::Mat descriptors;
-    mpORBextractorLeft->ExtractCompensate(gray,safe,extra,descriptors,
-        std::max(0,mpORBextractorLeft->GetFeatureBudget()-n_static),ini_fast,min_fast,existing);
+    mpORBextractorLeft->ExtractCompensate(gray,safe,depth,extra,descriptors,
+        std::max(0,target_static-n_static),ini_fast,min_fast,existing);
     if(extra.empty()) return 0;
+    if(mnOrigN<0) mnOrigN=N;
     mvKeys.insert(mvKeys.end(),extra.begin(),extra.end());
     cv::Mat combined;cv::vconcat(mDescriptors,descriptors,combined);mDescriptors=combined;
     N=mvKeys.size();
@@ -1111,6 +1116,7 @@ Frame::Frame(const cv::Mat &imLeft, const cv::Mat &imRight, const double &timeSt
     Nleft = mvKeys.size();
     Nright = mvKeysRight.size();
     N = Nleft + Nright;
+    mnOrigN=N;
 
     if(N == 0)
         return;

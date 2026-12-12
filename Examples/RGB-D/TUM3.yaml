@@ -93,3 +93,9 @@ Dynamic.DepthGrowMaxRadius: 80
 Dynamic.EnableOcclusionComp: 0
 Dynamic.OcclusionRatioTh: 0.35
 Dynamic.MinStaticFeatures: 250
+
+# M4 revision: controlled, depth-valid, weighted additions
+Dynamic.OccTriggerStaticTh: 400
+Dynamic.CompTargetStatic: 450
+Dynamic.CompMaskMargin: 6
+Dynamic.CompInfoWeight: 0.5

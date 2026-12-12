@@ -62,10 +62,13 @@ public:
         double ratio = 0;
         bool triggered = false;
         int ini = 0, min = 0;
+        int budget = 0, margin = 0;
     };
     static CompensationPlan PlanCompensation(const cv::Mat& dynamic_mask, int n_static,
-        bool enabled, double ratio_threshold, int min_static, int ini, int min);
-    void ExtractCompensate(cv::InputArray image, const cv::Mat& static_mask,
+        bool enabled, double ratio_threshold, int min_static, int ini, int min,
+        int occ_static_threshold=400, int target_static=450, int mask_margin=6);
+    static cv::Mat CompensationMask(const cv::Mat& dynamic_mask, int margin);
+    void ExtractCompensate(cv::InputArray image, const cv::Mat& static_mask, const cv::Mat& metric_depth,
         std::vector<cv::KeyPoint>& keypoints, cv::OutputArray descriptors,
         int target_num, int lowered_ini_th, int lowered_min_th,
         const std::vector<cv::KeyPoint>& existing = {});
