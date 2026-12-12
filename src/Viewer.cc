@@ -336,6 +336,15 @@ void Viewer::Run()
         }
 
         cv::imshow("ORB-SLAM3: Current Frame",toShow);
+        const SemanticResult semantic = mpSystem->GetSemanticResult();
+        if (semantic.valid) {
+            cv::Mat overlay = DrawSegmentationOverlay(semantic.bgr, semantic.objects);
+            cv::putText(overlay, "semantic source " + std::to_string(semantic.frame_id) +
+                        (semantic.inferred ? " YOLO" : " flow"), cv::Point(5,20),
+                        cv::FONT_HERSHEY_SIMPLEX, 0.5, cv::Scalar(255,255,255), 1);
+            cv::imshow("ORB-SLAM3: Semantic", overlay);
+        }
+
         cv::waitKey(mT);
 
         if(menuReset)

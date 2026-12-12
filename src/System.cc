@@ -74,6 +74,26 @@ System::System(const string &strVocFile, const string &strSettingsFile, const eS
        exit(-1);
     }
 
+    const bool enable_semantic = !fsSettings["Dynamic.EnableSemantic"].empty() &&
+                                 static_cast<int>(fsSettings["Dynamic.EnableSemantic"]) != 0;
+    if (enable_semantic) {
+#ifndef ORB_SLAM3_WITH_ONNXRUNTIME
+        throw std::runtime_error("Dynamic.EnableSemantic requires ORB_SLAM3_WITH_ONNXRUNTIME=ON");
+#else
+        if (mSensor != RGBD && mSensor != IMU_RGBD)
+            throw std::runtime_error("Milestone 2 semantics currently supports RGB-D input only");
+        SemanticThread::Config config;
+        if (!fsSettings["Dynamic.ModelPath"].empty()) config.model_path = (string)fsSettings["Dynamic.ModelPath"];
+        if (!fsSettings["Dynamic.NumThreads"].empty()) config.num_threads = (int)fsSettings["Dynamic.NumThreads"];
+        if (!fsSettings["Dynamic.SegInterval"].empty()) config.seg_interval = (int)fsSettings["Dynamic.SegInterval"];
+        if (!fsSettings["Dynamic.SyncSemantic"].empty()) mbSyncSemantic = (int)fsSettings["Dynamic.SyncSemantic"] != 0;
+        mbSemanticInputRGB = !fsSettings["Camera.RGB"].empty() && (int)fsSettings["Camera.RGB"] != 0;
+        // Load the model before launching native SLAM threads so initialization failures are immediate.
+        mpSemanticThread = std::make_shared<SemanticThread>(config);
+        cout << "Semantic worker enabled: sync=" << mbSyncSemantic << " interval=" << config.seg_interval << endl;
+#endif
+    }
+
     cv::FileNode node = fsSettings["File.version"];
     if(!node.empty() && node.isString() && node.string() == "1.0"){
         settings_ = new Settings(strSettingsFile,mSensor);
@@ -372,12 +392,14 @@ Sophus::SE3f System::TrackRGBD(const cv::Mat &im, const cv::Mat &depthmap, const
         unique_lock<mutex> lock(mMutexReset);
         if(mbReset)
         {
+            mbForceSemantic = true;
             mpTracker->Reset();
             mbReset = false;
             mbResetActiveMap = false;
         }
         else if(mbResetActiveMap)
         {
+            mbForceSemantic = true;
             mpTracker->ResetActiveMap();
             mbResetActiveMap = false;
         }
@@ -387,7 +409,34 @@ Sophus::SE3f System::TrackRGBD(const cv::Mat &im, const cv::Mat &depthmap, const
         for(size_t i_imu = 0; i_imu < vImuMeas.size(); i_imu++)
             mpTracker->GrabImuData(vImuMeas[i_imu]);
 
+#ifdef ORB_SLAM3_WITH_ONNXRUNTIME
+    if (mpSemanticThread) {
+        cv::Mat bgr;
+        if (imToFeed.channels() == 1) cv::cvtColor(imToFeed, bgr, cv::COLOR_GRAY2BGR);
+        else if (imToFeed.channels() == 4)
+            cv::cvtColor(imToFeed, bgr, mbSemanticInputRGB ? cv::COLOR_RGBA2BGR : cv::COLOR_BGRA2BGR);
+        else if (mbSemanticInputRGB) cv::cvtColor(imToFeed, bgr, cv::COLOR_RGB2BGR);
+        else bgr = imToFeed;
+        auto future = mpSemanticThread->Submit(bgr, mnSemanticFrameId, timestamp, mbForceSemantic);
+        SemanticResult semantic = mbSyncSemantic ? future.get() : mpSemanticThread->GetLatest();
+        mpTracker->mvCurrentSegObjects.clear();
+        // Late async masks remain available with their own image/ID for visualization.
+        // Never copy stale coordinates into a different frame or a keyframe.
+        if (semantic.valid && semantic.frame_id == mnSemanticFrameId)
+            mpTracker->mvCurrentSegObjects = std::move(semantic.objects);
+        ++mnSemanticFrameId;
+        mbForceSemantic = false;
+    }
+#endif
+
     Sophus::SE3f Tcw = mpTracker->GrabImageRGBD(imToFeed,imDepthToFeed,timestamp,filename);
+
+    if (mpSemanticThread && mpTracker->mCurrentFrame.mpReferenceKF &&
+        mpTracker->mCurrentFrame.mpReferenceKF->mnFrameId == mpTracker->mCurrentFrame.mnId) {
+        mbForceSemantic = true; // A keyframe inserted on this call forces inference on the next input.
+        cout << "[Semantic] keyframe input=" << (mnSemanticFrameId - 1)
+             << " static_objects=" << mpTracker->mCurrentFrame.mpReferenceKF->mvStaticObjects.size() << endl;
+    }
 
     unique_lock<mutex> lock2(mMutexState);
     mTrackingState = mpTracker->mState;
@@ -519,10 +568,22 @@ void System::Shutdown()
         mbShutDown = true;
     }
 
+#ifdef ORB_SLAM3_WITH_ONNXRUNTIME
+    if (mpSemanticThread) mpSemanticThread->Stop();
+#endif
     cout << "Shutdown" << endl;
 
     mpLocalMapper->RequestFinish();
     mpLoopCloser->RequestFinish();
+    if (mpSemanticThread) {
+        // The viewer now reads semantic snapshots from System: stop it before System dies.
+        // Keep the legacy shutdown path unchanged when semantics are disabled.
+        if (mpViewer) { mpViewer->RequestFinish(); mpViewer->Release(); }
+        if (mptLocalMapping->joinable()) mptLocalMapping->join();
+        if (mptLoopClosing->joinable()) mptLoopClosing->join();
+        if (mpViewer && mptViewer->joinable() && mptViewer->get_id() != std::this_thread::get_id())
+            mptViewer->join();
+    }
     /*if(mpViewer)
     {
         mpViewer->RequestFinish();
@@ -559,6 +620,19 @@ void System::Shutdown()
 #endif
 
 
+}
+
+SemanticResult System::GetSemanticResult() const {
+#ifdef ORB_SLAM3_WITH_ONNXRUNTIME
+    if (mpSemanticThread) return mpSemanticThread->GetLatest();
+#endif
+    return SemanticResult();
+}
+SemanticThread::Stats System::GetSemanticStats() const {
+#ifdef ORB_SLAM3_WITH_ONNXRUNTIME
+    if (mpSemanticThread) return mpSemanticThread->GetStats();
+#endif
+    return SemanticThread::Stats();
 }
 
 bool System::isShutDown() {

@@ -68,3 +68,10 @@ Viewer.ViewpointY: -0.7
 Viewer.ViewpointZ: -1.8
 Viewer.ViewpointF: 500.0
 
+
+# Milestone 2 semantics (opt-in; missing switch or 0 preserves native tracking)
+Dynamic.EnableSemantic: 0
+Dynamic.SyncSemantic: 1
+Dynamic.ModelPath: "weights/yolo11s-seg.onnx"
+Dynamic.NumThreads: 2
+Dynamic.SegInterval: 3

@@ -1,20 +1,12 @@
 #pragma once
 
 #include <onnxruntime_cxx_api.h>
-#include <opencv2/core.hpp>
+#include "SegObject.h"
 #include <memory>
 #include <string>
 #include <vector>
 
 namespace ORB_SLAM3 {
-
-struct SegObject {
-    int class_id;
-    float confidence;
-    cv::Rect bbox;
-    cv::Mat mask; // Original image size, CV_8UC1, values 0 or 255.
-    bool is_prior_dynamic;
-};
 
 // One instance belongs to one inference thread; Init/Infer are not concurrent.
 class YoloSegORT {

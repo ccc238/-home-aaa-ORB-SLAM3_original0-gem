@@ -308,6 +308,10 @@ public:
     // The following variables are accesed from only 1 thread or never change (no mutex needed).
 public:
 
+    // Phase 3 interface: owned static-instance snapshots, immutable after publication.
+    // Runtime metadata; deliberately does not change the existing Atlas archive format.
+    std::vector<SegObject> mvStaticObjects;
+
     static long unsigned int nNextId;
     long unsigned int mnId;
     const long unsigned int mnFrameId;

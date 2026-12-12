@@ -39,6 +39,7 @@
 #include "Viewer.h"
 #include "ImuTypes.h"
 #include "Settings.h"
+#include "SemanticThread.h"
 
 
 namespace ORB_SLAM3
@@ -186,6 +187,11 @@ public:
 
     float GetImageScale();
 
+    // Returned image/masks are a deep-owned snapshot of result.frame_id, never relabelled as current.
+    SemanticResult GetSemanticResult() const;
+    SemanticThread::Stats GetSemanticStats() const;
+
+
 #ifdef REGISTER_TIMES
     void InsertRectTime(double& time);
     void InsertResizeTime(double& time);
@@ -198,6 +204,12 @@ private:
     bool LoadAtlas(int type);
 
     string CalculateCheckSum(string filename, int type);
+
+    std::shared_ptr<SemanticThread> mpSemanticThread;
+    bool mbSyncSemantic = true;
+    bool mbSemanticInputRGB = false;
+    bool mbForceSemantic = true;
+    uint64_t mnSemanticFrameId = 0;
 
     // Input sensor
     eSensor mSensor;

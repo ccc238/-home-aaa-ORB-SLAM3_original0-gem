@@ -1550,6 +1550,9 @@ Sophus::SE3f Tracking::GrabImageRGBD(const cv::Mat &imRGB,const cv::Mat &imD, co
 
 
 
+    mCurrentFrame.mvSegObjects = std::move(mvCurrentSegObjects);
+    mvCurrentSegObjects.clear();
+
     mCurrentFrame.mNameFile = filename;
     mCurrentFrame.mnDataset = mnNumDataset;
 

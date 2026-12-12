@@ -37,6 +37,7 @@ FrameDrawer::FrameDrawer(Atlas* pAtlas):both(false),mpAtlas(pAtlas)
 cv::Mat FrameDrawer::DrawFrame(float imageScale)
 {
     cv::Mat im;
+    std::vector<SegObject> semanticObjects;
     vector<cv::KeyPoint> vIniKeys; // Initialization: KeyPoints in reference frame
     vector<int> vMatches; // Initialization: correspondeces with reference keypoints
     vector<cv::KeyPoint> vCurrentKeys; // KeyPoints in current frame
@@ -66,6 +67,7 @@ cv::Mat FrameDrawer::DrawFrame(float imageScale)
             mState=Tracking::NO_IMAGES_YET;
 
         mIm.copyTo(im);
+        semanticObjects = mvSemanticObjects;
 
         if(mState==Tracking::NOT_INITIALIZED)
         {
@@ -98,6 +100,9 @@ cv::Mat FrameDrawer::DrawFrame(float imageScale)
             vCurrentKeys = mvCurrentKeys;
         }
     }
+
+    if (!semanticObjects.empty())
+        im = DrawSegmentationOverlay(im, semanticObjects);
 
     if(imageScale != 1.f)
     {
@@ -370,6 +375,7 @@ void FrameDrawer::DrawTextInfo(cv::Mat &im, int nState, cv::Mat &imText)
 void FrameDrawer::Update(Tracking *pTracker)
 {
     unique_lock<mutex> lock(mMutex);
+    mvSemanticObjects = pTracker->mCurrentFrame.mvSegObjects;
     pTracker->mImGray.copyTo(mIm);
     mvCurrentKeys=pTracker->mCurrentFrame.mvKeys;
     mThDepth = pTracker->mCurrentFrame.mThDepth;

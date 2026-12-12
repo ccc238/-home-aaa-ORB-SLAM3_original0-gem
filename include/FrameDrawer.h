@@ -58,6 +58,7 @@ protected:
 
     // Info of the frame to be drawn
     cv::Mat mIm, mImRight;
+    std::vector<SegObject> mvSemanticObjects;
     int N;
     vector<cv::KeyPoint> mvCurrentKeys,mvCurrentKeysRight;
     vector<bool> mvbMap, mvbVO;

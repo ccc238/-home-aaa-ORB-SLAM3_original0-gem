@@ -61,6 +61,12 @@ KeyFrame::KeyFrame(Frame &F, Map *pMap, KeyFrameDatabase *pKFDB):
     mvLeftToRightMatch(F.mvLeftToRightMatch),mvRightToLeftMatch(F.mvRightToLeftMatch), mTlr(F.GetRelativePoseTlr()),
     mvKeysRight(F.mvKeysRight), NLeft(F.Nleft), NRight(F.Nright), mTrl(F.GetRelativePoseTrl()), mnNumberOfOpt(0), mbHasVelocity(false)
 {
+    for (const auto& object : F.mvSegObjects) {
+        if (!object.is_prior_dynamic) {
+            mvStaticObjects.push_back(object);
+            mvStaticObjects.back().mask = object.mask.clone();
+        }
+    }
     mnId=nNextId++;
 
     mGrid.resize(mnGridCols);

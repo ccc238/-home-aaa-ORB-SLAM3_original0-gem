@@ -38,6 +38,7 @@
 
 #include "Eigen/Core"
 #include "sophus/se3.hpp"
+#include "SegObject.h"
 
 namespace ORB_SLAM3
 {
@@ -54,6 +55,9 @@ class Frame
 {
 public:
     Frame();
+
+    // Immutable semantic snapshots for this exact RGB-D frame; empty when disabled/late.
+    std::vector<SegObject> mvSegObjects;
 
     // Copy constructor.
     Frame(const Frame &frame);

@@ -75,6 +75,7 @@ set(CMAKE_LIBRARY_OUTPUT_DIRECTORY ${PROJECT_SOURCE_DIR}/lib)
 
 add_library(${PROJECT_NAME} SHARED
 src/System.cc
+src/SegObject.cc
 src/Tracking.cc
 src/LocalMapping.cc
 src/LoopClosing.cc
@@ -134,11 +135,21 @@ include/Config.h
 include/Settings.h)
 
 if(ORB_SLAM3_WITH_ONNXRUNTIME)
-    target_sources(${PROJECT_NAME} PRIVATE src/YoloSegORT.cc include/YoloSegORT.h)
+    target_sources(${PROJECT_NAME} PRIVATE src/YoloSegORT.cc src/SemanticThread.cc include/YoloSegORT.h include/SemanticThread.h)
+    target_compile_definitions(${PROJECT_NAME} PUBLIC ORB_SLAM3_WITH_ONNXRUNTIME)
     target_link_libraries(${PROJECT_NAME} onnxruntime)
     # Standalone test deliberately does not start the SLAM system or viewer.
     add_executable(test_yolo_ort Examples/Test/test_yolo_ort.cc src/YoloSegORT.cc)
     target_link_libraries(test_yolo_ort onnxruntime ${OpenCV_LIBS})
+    find_package(Threads REQUIRED)
+    target_link_libraries(${PROJECT_NAME} Threads::Threads)
+    add_executable(test_semantic_thread Examples/Test/test_semantic_thread.cc
+        src/SemanticThread.cc src/YoloSegORT.cc src/SegObject.cc)
+    target_link_libraries(test_semantic_thread onnxruntime ${OpenCV_LIBS} Threads::Threads)
+    add_executable(test_semantic_rgbd Examples/Test/test_semantic_rgbd.cc)
+    target_link_libraries(test_semantic_rgbd ${PROJECT_NAME})
+    set_target_properties(test_semantic_thread test_semantic_rgbd PROPERTIES
+        CXX_STANDARD 14 RUNTIME_OUTPUT_DIRECTORY "${PROJECT_SOURCE_DIR}/Examples/Test")
     # ORT 1.19.2 headers use C++14 constexpr semantics.
     set_target_properties(${PROJECT_NAME} test_yolo_ort PROPERTIES CXX_STANDARD 14)
     set_target_properties(test_yolo_ort PROPERTIES

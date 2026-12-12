@@ -135,6 +135,8 @@ public:
     int mSensor;
 
     // Current Frame
+    // Supplied by System before GrabImageRGBD; only exact-frame semantics are attached.
+    std::vector<SegObject> mvCurrentSegObjects;
     Frame mCurrentFrame;
     Frame mLastFrame;
 
