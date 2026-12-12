@@ -36,6 +36,9 @@ public:
         int seed_cells=0, clusters=0;
         bool compensation_triggered=false;
         double occlusion_ratio=0, compensation_ms=0;
+        // Observational only: frontend wall time and worker compute time (ms).
+        double t_semantic_ms=0, t_semantic_compute_ms=0;
+        double t_dynamic_filter_ms=0, t_total_track_ms=0;
         int static_before=0, static_after=0, compensated_features=0;
         int compensation_ini=0, compensation_min=0;
         int compensation_budget=0, compensation_margin=0, original_features=0;

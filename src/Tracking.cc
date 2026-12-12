@@ -18,6 +18,7 @@
 
 
 #include "Tracking.h"
+#include "SemanticMask.h"
 
 #include "ORBmatcher.h"
 #include "FrameDrawer.h"
@@ -71,6 +72,7 @@ Tracking::Tracking(System *pSys, ORBVocabulary* pVoc, FrameDrawer *pFrameDrawer,
     readPositiveInt("Dynamic.DepthGrowMaxRadius",dynamicConfig.depth_grow_max_radius);
     if(!dynamicSettings["Dynamic.EnableDepthRegionGrow"].empty())
         dynamicConfig.enable_depth_grow=(int)dynamicSettings["Dynamic.EnableDepthRegionGrow"]!=0;
+    mbSemanticEnabled=(int)dynamicSettings["Dynamic.EnableSemantic"]!=0;
     mbOcclusionComp=(int)dynamicSettings["Dynamic.EnableOcclusionComp"]!=0;
     if(!dynamicSettings["Dynamic.OcclusionRatioTh"].empty()) mOcclusionRatioTh=(double)dynamicSettings["Dynamic.OcclusionRatioTh"];
     if(!std::isfinite(mOcclusionRatioTh)||mOcclusionRatioTh<0||mOcclusionRatioTh>1)
@@ -1850,10 +1852,12 @@ void Tracking::ResetFrameIMU()
 void Tracking::Track()
 {
     if(mpDynamicFilter) {
+        const auto filterStart=std::chrono::steady_clock::now();
         mDynamicResult=mpDynamicFilter->FilterDynamicKeyPoints(mImGray,mDynamicDepth,
             mCurrentFrame.mvKeys,mCurrentFrame.mvSegObjects,mK,mDistCoef,mCurrentFrame.mTimeStamp);
         mCurrentFrame.mvbDynamic=mDynamicResult.dynamic;
         mCurrentFrame.mFinalDynMask=mDynamicResult.final_mask;
+        mDynamicResult.t_dynamic_filter_ms=std::chrono::duration<double,std::milli>(std::chrono::steady_clock::now()-filterStart).count();
         const int n_static=mCurrentFrame.N-std::count(mCurrentFrame.mvbDynamic.begin(),mCurrentFrame.mvbDynamic.end(),true);
         const auto plan=ORBextractor::PlanCompensation(mCurrentFrame.mFinalDynMask,n_static,
             mbOcclusionComp,mOcclusionRatioTh,mMinStaticFeatures,
@@ -1878,6 +1882,21 @@ void Tracking::Track()
             mDynamicResult.static_after+=mDynamicResult.compensated_features;
             mDynamicResult.dynamic=mCurrentFrame.mvbDynamic;
         }
+    } else {
+        mDynamicResult=DynamicFilter::Result();
+        mDynamicResult.frame_id=mCurrentFrame.mnId;
+        if(mbSemanticEnabled && mSensor==System::RGBD) {
+            const auto filterStart=std::chrono::steady_clock::now();
+            ApplyPriorSemanticMask(mCurrentFrame,mImGray.size(),true);
+            mDynamicResult.final_mask=mCurrentFrame.mFinalDynMask;
+            mDynamicResult.unknown_mask=cv::Mat::zeros(mImGray.size(),CV_8U);
+            mDynamicResult.dynamic=mCurrentFrame.mvbDynamic;
+            mDynamicResult.occlusion_ratio=double(cv::countNonZero(mDynamicResult.final_mask))/mDynamicResult.final_mask.total();
+            mDynamicResult.t_dynamic_filter_ms=std::chrono::duration<double,std::milli>(std::chrono::steady_clock::now()-filterStart).count();
+        }
+        mDynamicResult.original_features=mCurrentFrame.N;
+        mDynamicResult.static_before=mDynamicResult.static_after=mCurrentFrame.N-
+            std::count(mDynamicResult.dynamic.begin(),mDynamicResult.dynamic.end(),true);
     }
 
     if (bStepByStep)

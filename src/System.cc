@@ -347,6 +347,8 @@ Sophus::SE3f System::TrackStereo(const cv::Mat &imLeft, const cv::Mat &imRight, 
 
 Sophus::SE3f System::TrackRGBD(const cv::Mat &im, const cv::Mat &depthmap, const double &timestamp, const vector<IMU::Point>& vImuMeas, string filename)
 {
+    const auto frontendStart=std::chrono::steady_clock::now();
+    double semanticWallMs=0,semanticComputeMs=0;
     if(mSensor!=RGBD  && mSensor!=IMU_RGBD)
     {
         cerr << "ERROR: you called TrackRGBD but input sensor was not set to RGBD." << endl;
@@ -411,6 +413,7 @@ Sophus::SE3f System::TrackRGBD(const cv::Mat &im, const cv::Mat &depthmap, const
 
 #ifdef ORB_SLAM3_WITH_ONNXRUNTIME
     if (mpSemanticThread) {
+        const auto semanticStart=std::chrono::steady_clock::now();
         cv::Mat bgr;
         if (imToFeed.channels() == 1) cv::cvtColor(imToFeed, bgr, cv::COLOR_GRAY2BGR);
         else if (imToFeed.channels() == 4)
@@ -419,6 +422,8 @@ Sophus::SE3f System::TrackRGBD(const cv::Mat &im, const cv::Mat &depthmap, const
         else bgr = imToFeed;
         auto future = mpSemanticThread->Submit(bgr, mnSemanticFrameId, timestamp, mbForceSemantic);
         SemanticResult semantic = mbSyncSemantic ? future.get() : mpSemanticThread->GetLatest();
+        semanticWallMs=std::chrono::duration<double,std::milli>(std::chrono::steady_clock::now()-semanticStart).count();
+        semanticComputeMs=semantic.valid?semantic.elapsed_ms:0;
         mpTracker->mvCurrentSegObjects.clear();
         // Late async masks remain available with their own image/ID for visualization.
         // Never copy stale coordinates into a different frame or a keyframe.
@@ -442,6 +447,9 @@ Sophus::SE3f System::TrackRGBD(const cv::Mat &im, const cv::Mat &depthmap, const
     mTrackingState = mpTracker->mState;
     mTrackedMapPoints = mpTracker->mCurrentFrame.mvpMapPoints;
     mTrackedKeyPointsUn = mpTracker->mCurrentFrame.mvKeysUn;
+    mpTracker->mDynamicResult.t_semantic_ms=semanticWallMs;
+    mpTracker->mDynamicResult.t_semantic_compute_ms=semanticComputeMs;
+    mpTracker->mDynamicResult.t_total_track_ms=std::chrono::duration<double,std::milli>(std::chrono::steady_clock::now()-frontendStart).count();
     return Tcw;
 }
 

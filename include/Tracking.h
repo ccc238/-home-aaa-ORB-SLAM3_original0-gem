@@ -142,6 +142,7 @@ public:
     std::unique_ptr<DynamicFilter> mpDynamicFilter;
     DynamicFilter::Result mDynamicResult;
     cv::Mat mDynamicDepth;
+    bool mbSemanticEnabled=false;
     bool mbOcclusionComp=false;
     double mOcclusionRatioTh=0.35;
     int mMinStaticFeatures=250;

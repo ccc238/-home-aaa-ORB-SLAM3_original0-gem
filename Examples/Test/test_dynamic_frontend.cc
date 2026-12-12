@@ -1,4 +1,5 @@
 #include "Frame.h"
+#include "SemanticMask.h"
 #include "Optimizer.h"
 #include "StaticBoW.h"
 #include "KeyFrame.h"
@@ -22,6 +23,28 @@ int main() {
     cv::Mat distortion=cv::Mat::zeros(4,1,CV_32F);
     ORBextractor extractor(200,1.2,8,20,7);Pinhole camera(std::vector<float>{500,500,320,240});
     Frame frame(gray,depth,1.0,&extractor,&vocabulary,K,distortion,40,4,&camera);
+    Frame semOnly(frame),disabled(frame);
+    SegObject prior,nonprior;prior.is_prior_dynamic=true;nonprior.is_prior_dynamic=false;
+    prior.mask=cv::Mat(gray.size(),CV_8U,cv::Scalar(0));prior.mask.colRange(0,320).setTo(255);
+    nonprior.mask=cv::Mat(gray.size(),CV_8U,cv::Scalar(255));
+    semOnly.mvSegObjects={prior,nonprior};disabled.mvSegObjects=semOnly.mvSegObjects;
+    ApplyPriorSemanticMask(disabled,gray.size(),false);
+    if(!disabled.mvbDynamic.empty() || !disabled.mFinalDynMask.empty() || cv::norm(disabled.mDescriptors,frame.mDescriptors,cv::NORM_INF)!=0)
+        throw std::runtime_error("Baseline semantic-mask branch changed native Frame");
+    ApplyPriorSemanticMask(semOnly,gray.size(),true);
+    int semanticRemoved=0;
+    for(int i=0;i<semOnly.N;++i) {
+        const bool expected=semOnly.mvKeys[i].pt.x<322;
+        if(semOnly.IsDynamic(i)!=expected) throw std::runtime_error("A1 prior-only mask / morphology mismatch");
+        semanticRemoved+=semOnly.IsDynamic(i);
+    }
+    if(semanticRemoved==0 || semanticRemoved==semOnly.N) throw std::runtime_error("A1 did not distinguish static features");
+    semOnly.ComputeBoW();
+    for(const auto& node:semOnly.mFeatVec) for(auto i:node.second)
+        if(semOnly.IsDynamic(i)) throw std::runtime_error("A1 dynamic feature entered BoW");
+    semOnly.mvSegObjects.clear();ApplyPriorSemanticMask(semOnly,gray.size(),true);
+    if(cv::countNonZero(semOnly.mFinalDynMask) || std::count(semOnly.mvbDynamic.begin(),semOnly.mvbDynamic.end(),true))
+        throw std::runtime_error("Empty A1 semantics retained stale mask");
     frame.mvbDynamic.resize(frame.N,false);
     int expected=frame.N;
     for(int i=0;i<frame.N;i+=3) {frame.mvbDynamic[i]=true;--expected;}

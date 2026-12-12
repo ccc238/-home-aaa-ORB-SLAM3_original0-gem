@@ -38,6 +38,8 @@ int main(int argc,char** argv) {
         std::ofstream csv(std::string(argv[5])+"/frames.csv");
         if(!csv) throw std::runtime_error("Create output_dir before running");
         csv << "input_id,timestamp,tracking_state,semantic_frame_id,semantic_timestamp,inferred,semantic_ms,objects,dynamic_pixels,static_inliers,filtered_features,recovered_objects,recovered_features,pose_valid,pose_inliers,valid_matches,seed_cells,unknown_clusters,unknown_pixels,geometry_frame_id,reference_frame_id,reference_age,reference_dt,growth_pixels,occlusion_ratio,compensation_triggered,static_before,static_after,compensated_features,compensation_ms,compensation_ini,compensation_min,compensation_budget,compensation_margin,compensation_weight,original_features\n";
+        std::ofstream timing(std::string(argv[5])+"/timing_log.csv");
+        timing << "frame_id,t_semantic_ms,t_semantic_compute_ms,t_dynamic_filter_ms,t_occlusion_comp_ms,t_total_track_ms,r_occ,n_static,inferred,tracking_state\n";
         ORB_SLAM3::System slam(argv[1],argv[2],ORB_SLAM3::System::RGBD,viewer);
         bool saved_inference=false,saved_flow=false;
         uint64_t last_visual=0;
@@ -80,6 +82,14 @@ int main(int argc,char** argv) {
                 }
             } else csv << ",,,,,";
             const auto geometry=slam.GetDynamicResult();
+            timing << frames << ',' << std::setprecision(12) << geometry.t_semantic_ms << ','
+                << geometry.t_semantic_compute_ms << ',' << geometry.t_dynamic_filter_ms << ','
+                << geometry.compensation_ms << ',' << geometry.t_total_track_ms << ','
+                << geometry.occlusion_ratio << ',' << geometry.static_after << ',' << result.inferred
+                << ',' << slam.GetTrackingState() << '\n';
+            if(!std::isfinite(geometry.t_total_track_ms) || geometry.t_total_track_ms<=0 ||
+               (!enabled && (geometry.t_semantic_ms!=0 || geometry.t_dynamic_filter_ms!=0 || geometry.compensation_ms!=0)))
+                throw std::runtime_error("Invalid frontend timing / disabled-path work");
             if(geometry.compensated_depths.size()!=size_t(geometry.compensated_features))
                 throw std::runtime_error("Compensation depth count mismatch");
             for(float d:geometry.compensated_depths) if(!std::isfinite(d)||d<.2f||d>6.f)
