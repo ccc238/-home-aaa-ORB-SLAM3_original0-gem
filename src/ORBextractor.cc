@@ -1167,6 +1167,93 @@ namespace ORB_SLAM3
         return monoIndex;
     }
 
+    ORBextractor::CompensationPlan ORBextractor::PlanCompensation(
+        const cv::Mat& mask, int n_static, bool enabled, double threshold,
+        int min_static, int ini, int min)
+    {
+        CV_Assert(mask.empty() || mask.type()==CV_8UC1);
+        CompensationPlan plan;
+        plan.ratio=mask.empty()?0.0:double(cv::countNonZero(mask))/double(mask.total());
+        plan.triggered=enabled && (plan.ratio>threshold || n_static<min_static);
+        plan.ini=std::max(5,static_cast<int>(std::floor(ini*(1.0-plan.ratio))));
+        plan.min=std::max(3,static_cast<int>(std::floor(min*(1.0-plan.ratio))));
+        return plan;
+    }
+
+    void ORBextractor::ExtractCompensate(cv::InputArray input, const cv::Mat& mask,
+        std::vector<cv::KeyPoint>& keys, cv::OutputArray output, int target,
+        int ini, int min, const std::vector<cv::KeyPoint>& existing)
+    {
+        keys.clear(); output.release();
+        const cv::Mat image=input.getMat();
+        CV_Assert(image.type()==CV_8UC1 && mask.type()==CV_8UC1 && image.size()==mask.size());
+        if(target<=0 || cv::countNonZero(mask)==0) return;
+        cv::Mat available(image.size(),CV_8UC1,cv::Scalar(255));
+        for(const auto& key:existing) cv::circle(available,key.pt,5,cv::Scalar(0),-1);
+        // Separate path: normal extractor thresholds and feature budgets are immutable.
+        ComputePyramid(image);
+        const double weight=1.0/mvScaleFactor.back();
+        const double first=target*(1.0-1.0/scaleFactor)/(1.0-weight/scaleFactor);
+        int assigned=0;
+        for(int level=0;level<nlevels;++level) {
+            const int budget=level==nlevels-1?std::max(0,target-assigned):
+                std::min(target-assigned,cvRound(first*mvInvScaleFactor[level]));
+            assigned+=budget;
+            if(budget<=0) continue;
+            const auto& pyramid=mvImagePyramid[level];
+            // A descriptor/orientation patch, not just its center, must be static.
+            // Resize conservatively: a coarse pixel is safe only if its source is safe.
+            cv::Mat safeFloat,safe;
+            mask.convertTo(safeFloat,CV_32F,1.0/255.0);
+            cv::resize(safeFloat,safeFloat,pyramid.size(),0,0,cv::INTER_AREA);
+            cv::compare(safeFloat,1.0-1e-6,safe,cv::CMP_GE);
+            cv::erode(safe,safe,cv::getStructuringElement(cv::MORPH_ELLIPSE,cv::Size(47,47)),
+                      cv::Point(-1,-1),1,cv::BORDER_CONSTANT,cv::Scalar(0));
+            const int border=EDGE_THRESHOLD;
+            const int maxX=pyramid.cols-border,maxY=pyramid.rows-border;
+            if(maxX<=border || maxY<=border) continue;
+            std::vector<cv::KeyPoint> candidates;
+            for(int y=border;y<maxY;y+=30) for(int x=border;x<maxX;x+=30) {
+                const cv::Rect cell(x,y,std::min(36,maxX-x),std::min(36,maxY-y));
+                if(cell.width<7 || cell.height<7 || cv::countNonZero(safe(cell))==0) continue;
+                std::vector<cv::KeyPoint> points;
+                auto collect=[&](int threshold) {
+                    points.clear();
+                    cv::FAST(pyramid(cell),points,threshold,true);
+                    points.erase(std::remove_if(points.begin(),points.end(),[&](const cv::KeyPoint& key) {
+                        const int px=cvRound((key.pt.x+x)*mvScaleFactor[level]);
+                        const int py=cvRound((key.pt.y+y)*mvScaleFactor[level]);
+                        return safe.at<uchar>(cvRound(key.pt.y)+y,cvRound(key.pt.x)+x)!=255 ||
+                            px<0 || py<0 || px>=mask.cols || py>=mask.rows ||
+                            mask.at<uchar>(py,px)!=255 || available.at<uchar>(py,px)==0;
+                    }),points.end());
+                };
+                collect(ini);
+                if(points.empty()) collect(min);
+                for(auto key:points) {key.pt+=cv::Point2f(x-border,y-border);candidates.push_back(key);}
+            }
+            if(candidates.empty()) continue;
+            auto selected=DistributeOctTree(candidates,border,maxX,border,maxY,budget,level);
+            // The original quadtree can overrun its requested count on a split.
+            if(int(selected.size())>budget) {
+                cv::KeyPointsFilter::retainBest(selected,budget);
+                selected.resize(budget);
+            }
+            for(auto& key:selected) {
+                key.pt+=cv::Point2f(border,border); key.octave=level;
+                key.size=PATCH_SIZE*mvScaleFactor[level];
+            }
+            computeOrientation(pyramid,selected,umax);
+            cv::Mat blurred=pyramid.clone(),descriptors;
+            cv::GaussianBlur(blurred,blurred,cv::Size(7,7),2,2,cv::BORDER_REFLECT_101);
+            computeDescriptors(blurred,selected,descriptors,pattern);
+            for(auto& key:selected) key.pt*=mvScaleFactor[level];
+            keys.insert(keys.end(),selected.begin(),selected.end());
+            if(output.empty()) descriptors.copyTo(output);
+            else {cv::Mat combined;cv::vconcat(output.getMat(),descriptors,combined);combined.copyTo(output);}
+        }
+    }
+
     void ORBextractor::ComputePyramid(cv::Mat image)
     {
         for (int level = 0; level < nlevels; ++level)

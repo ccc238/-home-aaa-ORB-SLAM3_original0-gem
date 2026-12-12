@@ -34,6 +34,30 @@ int main() {
         throw std::runtime_error("Frame copy aliases filter state");
     frame.SetPose(Sophus::SE3f());
     if(Optimizer::PoseOptimization(&frame)!=0) throw std::runtime_error("Empty static optimizer should return zero");
+    frame.mFinalDynMask=cv::Mat(gray.size(),CV_8U,cv::Scalar(0));
+    frame.mFinalDynMask.colRange(0,320).setTo(255);
+    frame.mvbDynamic.assign(frame.N,false);
+    for(int i=0;i<frame.N;++i) frame.mvbDynamic[i]=frame.mvKeys[i].pt.x<320;
+    const int old_n=frame.N;
+    const cv::Mat original_descriptors=frame.mDescriptors.clone();
+    const int added=frame.AppendStaticRGBDFeatures(gray,depth,10,3);
+    if(added<=0 || frame.N!=old_n+added || frame.mDescriptors.rows!=frame.N ||
+       frame.mvKeysUn.size()!=size_t(frame.N) || frame.mvuRight.size()!=size_t(frame.N) ||
+       frame.mvDepth.size()!=size_t(frame.N) || frame.mvbDynamic.size()!=size_t(frame.N) ||
+       frame.mvbOutlier.size()!=size_t(frame.N) || frame.mvpMapPoints.size()!=size_t(frame.N))
+        throw std::runtime_error("Appended Frame arrays inconsistent");
+    if(cv::norm(original_descriptors,frame.mDescriptors.rowRange(0,old_n),cv::NORM_INF)!=0)
+        throw std::runtime_error("Original descriptor indices changed");
+    for(int i=old_n;i<frame.N;++i) {
+        if(frame.IsDynamic(i) || frame.mvKeys[i].pt.x<320 || frame.mvDepth[i]!=2 ||
+           std::abs(frame.mvuRight[i]-(frame.mvKeysUn[i].pt.x-20))>1e-4)
+            throw std::runtime_error("Appended RGB-D/static state invalid");
+        const auto indices=frame.GetFeaturesInArea(frame.mvKeysUn[i].pt.x,frame.mvKeysUn[i].pt.y,1);
+        if(std::count(indices.begin(),indices.end(),i)!=1) throw std::runtime_error("Appended point missing/duplicated in grid");
+    }
+    frame.ComputeBoW();
+    for(const auto& node:frame.mFeatVec) for(unsigned int index:node.second)
+        if(index>=unsigned(frame.N)||frame.IsDynamic(index)) throw std::runtime_error("Appended BoW invalid");
     std::cout<<"BoW original-index mapping, Frame copy isolation, empty optimizer PASS\n";return 0;
  } catch(const std::exception& e) {std::cerr<<"FAIL: "<<e.what()<<'\n';return 1;}
 }

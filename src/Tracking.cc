@@ -71,6 +71,13 @@ Tracking::Tracking(System *pSys, ORBVocabulary* pVoc, FrameDrawer *pFrameDrawer,
     readPositiveInt("Dynamic.DepthGrowMaxRadius",dynamicConfig.depth_grow_max_radius);
     if(!dynamicSettings["Dynamic.EnableDepthRegionGrow"].empty())
         dynamicConfig.enable_depth_grow=(int)dynamicSettings["Dynamic.EnableDepthRegionGrow"]!=0;
+    mbOcclusionComp=(int)dynamicSettings["Dynamic.EnableOcclusionComp"]!=0;
+    if(!dynamicSettings["Dynamic.OcclusionRatioTh"].empty()) mOcclusionRatioTh=(double)dynamicSettings["Dynamic.OcclusionRatioTh"];
+    if(!std::isfinite(mOcclusionRatioTh)||mOcclusionRatioTh<0||mOcclusionRatioTh>1)
+        throw std::invalid_argument("Invalid Dynamic.OcclusionRatioTh");
+    readPositiveInt("Dynamic.MinStaticFeatures",mMinStaticFeatures);
+    if(mbOcclusionComp && (sensor!=System::RGBD || !(dynamicConfig.enable_cluster||dynamicConfig.enable_recovery)))
+        throw std::invalid_argument("Occlusion compensation requires RGB-D DynamicFilter final masks");
     if(dynamicConfig.enable_cluster||dynamicConfig.enable_recovery) {
         if(sensor!=System::RGBD) throw std::invalid_argument("DynamicFilter supports registered pinhole RGB-D only");
         if((int)dynamicSettings["Dynamic.EnableSemantic"]==0) throw std::invalid_argument("DynamicFilter requires Dynamic.EnableSemantic");
@@ -1832,6 +1839,23 @@ void Tracking::Track()
             mCurrentFrame.mvKeys,mCurrentFrame.mvSegObjects,mK,mDistCoef,mCurrentFrame.mTimeStamp);
         mCurrentFrame.mvbDynamic=mDynamicResult.dynamic;
         mCurrentFrame.mFinalDynMask=mDynamicResult.final_mask;
+        const int n_static=mCurrentFrame.N-std::count(mCurrentFrame.mvbDynamic.begin(),mCurrentFrame.mvbDynamic.end(),true);
+        const auto plan=ORBextractor::PlanCompensation(mCurrentFrame.mFinalDynMask,n_static,
+            mbOcclusionComp,mOcclusionRatioTh,mMinStaticFeatures,
+            mpORBextractorLeft->GetIniFAST(),mpORBextractorLeft->GetMinFAST());
+        mDynamicResult.occlusion_ratio=plan.ratio;
+        mDynamicResult.static_before=mDynamicResult.static_after=n_static;
+        mDynamicResult.compensation_triggered=plan.triggered;
+        mDynamicResult.compensation_ini=plan.ini;mDynamicResult.compensation_min=plan.min;
+        if(plan.triggered) {
+            const auto start=std::chrono::steady_clock::now();
+            mDynamicResult.compensated_features=mCurrentFrame.AppendStaticRGBDFeatures(
+                mImGray,mDynamicDepth,plan.ini,plan.min);
+            mDynamicResult.compensation_ms=std::chrono::duration<double,std::milli>(
+                std::chrono::steady_clock::now()-start).count();
+            mDynamicResult.static_after+=mDynamicResult.compensated_features;
+            mDynamicResult.dynamic=mCurrentFrame.mvbDynamic;
+        }
     }
 
     if (bStepByStep)

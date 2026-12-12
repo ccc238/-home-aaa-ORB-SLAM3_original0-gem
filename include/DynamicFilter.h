@@ -34,6 +34,10 @@ public:
         bool pose_valid=false;
         int pose_inliers=0, valid_matches=0, recovered_objects=0, recovered_features=0;
         int seed_cells=0, clusters=0;
+        bool compensation_triggered=false;
+        double occlusion_ratio=0, compensation_ms=0;
+        int static_before=0, static_after=0, compensated_features=0;
+        int compensation_ini=0, compensation_min=0;
     };
     explicit DynamicFilter(const Config& config);
     static bool ValidDepth(double d);

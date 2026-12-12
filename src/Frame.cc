@@ -748,6 +748,31 @@ void Frame::RemoveDynamicMapPoints()
     }
 }
 
+int Frame::AppendStaticRGBDFeatures(const cv::Mat& gray, const cv::Mat& depth,
+                                  int ini_fast, int min_fast)
+{
+    CV_Assert(Nleft==-1 && !mFinalDynMask.empty() && mFinalDynMask.size()==gray.size());
+    int n_static=0;
+    std::vector<cv::KeyPoint> existing;
+    for(int i=0;i<N;++i) if(!IsDynamic(i)) {++n_static;existing.push_back(mvKeys[i]);}
+    cv::Mat safe;cv::bitwise_not(mFinalDynMask,safe);
+    std::vector<cv::KeyPoint> extra;cv::Mat descriptors;
+    mpORBextractorLeft->ExtractCompensate(gray,safe,extra,descriptors,
+        std::max(0,mpORBextractorLeft->GetFeatureBudget()-n_static),ini_fast,min_fast,existing);
+    if(extra.empty()) return 0;
+    mvKeys.insert(mvKeys.end(),extra.begin(),extra.end());
+    cv::Mat combined;cv::vconcat(mDescriptors,descriptors,combined);mDescriptors=combined;
+    N=mvKeys.size();
+    mvbDynamic.resize(N,false);
+    mvpMapPoints.resize(N,nullptr);mvbOutlier.resize(N,false);
+    UndistortKeyPoints();
+    ComputeStereoFromRGBD(depth);
+    mBowVec.clear();mFeatVec.clear();
+    for(int x=0;x<FRAME_GRID_COLS;++x) for(int y=0;y<FRAME_GRID_ROWS;++y) mGrid[x][y].clear();
+    AssignFeaturesToGrid();
+    return extra.size();
+}
+
 void Frame::ComputeBoW()
 {
     if(mBowVec.empty())

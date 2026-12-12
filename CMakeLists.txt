@@ -449,3 +449,8 @@ add_executable(test_dynamic_frontend Examples/Test/test_dynamic_frontend.cc)
 target_link_libraries(test_dynamic_frontend ${PROJECT_NAME})
 set_target_properties(test_dynamic_frontend PROPERTIES RUNTIME_OUTPUT_DIRECTORY "${PROJECT_SOURCE_DIR}/Examples/Test")
 add_test(NAME phase2_frontend_invariants COMMAND test_dynamic_frontend)
+
+add_executable(test_occlusion_compensation Examples/Test/test_occlusion_compensation.cc src/ORBextractor.cc)
+target_link_libraries(test_occlusion_compensation ${OpenCV_LIBS})
+set_target_properties(test_occlusion_compensation PROPERTIES RUNTIME_OUTPUT_DIRECTORY "${PROJECT_SOURCE_DIR}/Examples/Test")
+add_test(NAME phase2_occlusion_compensation COMMAND test_occlusion_compensation)

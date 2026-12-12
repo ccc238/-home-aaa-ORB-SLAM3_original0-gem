@@ -62,6 +62,8 @@ public:
     cv::Mat mFinalDynMask;
     bool IsDynamic(size_t i) const { return i < mvbDynamic.size() && mvbDynamic[i]; }
     void RemoveDynamicMapPoints();
+    int AppendStaticRGBDFeatures(const cv::Mat& gray, const cv::Mat& depth,
+                               int ini_fast, int min_fast);
 
     // Copy constructor.
     Frame(const Frame &frame);

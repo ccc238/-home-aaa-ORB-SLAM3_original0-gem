@@ -90,3 +90,8 @@ Dynamic.RefFrameStride: 5
 Dynamic.EnableDepthRegionGrow: 1
 Dynamic.DepthGrowDownsample: 4
 Dynamic.DepthGrowMaxRadius: 80
+
+# Milestone 4: opt-in static feature compensation
+Dynamic.EnableOcclusionComp: 0
+Dynamic.OcclusionRatioTh: 0.35
+Dynamic.MinStaticFeatures: 250
