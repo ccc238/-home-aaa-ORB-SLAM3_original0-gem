@@ -60,6 +60,9 @@ Tracking::Tracking(System *pSys, ORBVocabulary* pVoc, FrameDrawer *pFrameDrawer,
     readThreshold("Dynamic.SceneFlowTh",dynamicConfig.scene_flow_th);
     readThreshold("Dynamic.DepthResidualTh",dynamicConfig.depth_th);
     readThreshold("Dynamic.StaticRecoveryTh",dynamicConfig.static_th);
+    readThreshold("Dynamic.MaxRefRotDeg",dynamicConfig.max_ref_rot_deg);
+    readThreshold("Dynamic.MaxGrowRotDeg",dynamicConfig.max_grow_rot_deg);
+    readThreshold("Dynamic.MaxRecRotDeg",dynamicConfig.max_rec_rot_deg);
     auto readPositiveInt=[&](const char* key,int& value) {
         if(dynamicSettings[key].empty()) return;
         const double candidate=(double)dynamicSettings[key];

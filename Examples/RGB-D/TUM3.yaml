@@ -85,6 +85,9 @@ Dynamic.StaticRecoveryTh: 0.03
 
 # Revised Milestone 3: reference-camera baseline and bounded depth completion
 Dynamic.RefFrameStride: 5
+Dynamic.MaxRefRotDeg: 3.5       # oldest candidate within rotation limit
+Dynamic.MaxGrowRotDeg: 4.0      # depth growth also requires PnP ratio >= 0.50
+Dynamic.MaxRecRotDeg: 3.0       # recovery also requires PnP ratio >= 0.60
 Dynamic.EnableDepthRegionGrow: 1
 Dynamic.DepthGrowDownsample: 4
 Dynamic.DepthGrowMaxRadius: 80

@@ -18,11 +18,13 @@ int main() {
             cv::Vec3d Pc=Pl+cv::Vec3d(0,0,translation);
             Check(DynamicFilter::SceneFlowResidual(Pl,Pc,Tcl)<1e-5,"static scene-flow error");
             double ed;
-            Check(DynamicFilter::DepthResidual(Pc,Tcl,K,last_depth,ed)&&ed<1e-5,"static inverse depth error");
+            Check(DynamicFilter::DepthResidual(Pc,Tcl,K,last_depth,ed)&&std::abs(ed)<1e-5,"static inverse depth error");
             Pc[0]+=0.2;
             Check(filter.IsAnomaly(DynamicFilter::SceneFlowResidual(Pl,Pc,Tcl),NAN),"0.2m motion missed");
             Pc=Pl+cv::Vec3d(0,0,translation+0.2);
-            Check(DynamicFilter::DepthResidual(Pc,Tcl,K,last_depth,ed)&&std::abs(ed-0.2)<1e-12&&filter.IsAnomaly(NAN,ed),"0.2m depth motion missed");
+            Check(DynamicFilter::DepthResidual(Pc,Tcl,K,last_depth,ed)&&std::abs(ed-0.2)<1e-12&&!filter.IsAnomaly(NAN,ed),"positive depth disocclusion must be exempt");
+            Pc=Pl+cv::Vec3d(0,0,translation-0.2);
+            Check(DynamicFilter::DepthResidual(Pc,Tcl,K,last_depth,ed)&&std::abs(ed+0.2)<1e-12&&filter.IsAnomaly(NAN,ed),"foreground depth intrusion missed");
         }
         std::cout<<"Test 1: Tcw Z translation "<<translation<<"m PASS (117 static points + moving points)\n";
     }
@@ -34,7 +36,7 @@ int main() {
     const cv::Vec3d Pl(0,0,2),Pc(2*std::sin(angle)+0.1,-0.2,2*std::cos(angle)+0.3);
     cv::Mat d(480,640,CV_32F,cv::Scalar(2));double ed;
     Check(DynamicFilter::SceneFlowResidual(Pl,Pc,rotated)<1e-12,"rotation scene flow");
-    Check(DynamicFilter::DepthResidual(Pc,rotated,K,d,ed)&&ed<1e-12,"rotation inverse projection");
+    Check(DynamicFilter::DepthResidual(Pc,rotated,K,d,ed)&&std::abs(ed)<1e-12,"rotation inverse projection");
     Check(!DynamicFilter::DepthResidual(cv::Vec3d(0,0,-1),cv::Matx44d::eye(),K,d,ed),"negative projected depth");
     Check(!DynamicFilter::DepthResidual(cv::Vec3d(100,0,2),cv::Matx44d::eye(),K,d,ed),"out of bounds");
     d.setTo(0);Check(!DynamicFilter::DepthResidual(Pl,cv::Matx44d::eye(),K,d,ed),"invalid prior depth");
@@ -42,7 +44,18 @@ int main() {
     Check(!DynamicFilter::IsStatic(std::vector<double>(7,0.0)),"recovery count");
     Check(DynamicFilter::IsStatic(std::vector<double>(8,0.029)),"recovery valid");
     Check(!DynamicFilter::IsStatic(std::vector<double>(8,0.03)),"recovery strict threshold");
-    Check(!filter.IsAnomaly(0.08,0.10)&&filter.IsAnomaly(0.081,NAN)&&filter.IsAnomaly(NAN,0.101),"anomaly strict OR");
+    Check(!filter.IsAnomaly(0.08,-0.10)&&filter.IsAnomaly(0.081,NAN)&&filter.IsAnomaly(NAN,-0.101)&&!filter.IsAnomaly(NAN,0.101),"signed anomaly strict boundaries");
+    d.setTo(1.5);
+    Check(DynamicFilter::DepthResidual(cv::Vec3d(0,0,4),cv::Matx44d::eye(),K,d,ed)&&ed==2.5&&!filter.IsAnomaly(NAN,ed),"+2.5m disocclusion");
+    d.setTo(4);
+    Check(DynamicFilter::DepthResidual(cv::Vec3d(0,0,1.5),cv::Matx44d::eye(),K,d,ed)&&ed==-2.5&&filter.IsAnomaly(NAN,ed),"-2.5m foreground intrusion");
+    cv::Mat ref_prior=cv::Mat::zeros(d.size(),CV_8U);ref_prior(cv::Rect(310,230,20,20)).setTo(255);
+    Check(!DynamicFilter::DepthResidual(cv::Vec3d(0,0,1.5),cv::Matx44d::eye(),K,d,ed,ref_prior)&&!std::isfinite(ed),"reference prior must exempt projected point");
+    Check(filter.AllowDepthGrowth(4.0,0.50)&&!filter.AllowDepthGrowth(4.001,1)&&!filter.AllowDepthGrowth(0,0.499),"growth rotation/inlier gates");
+    Check(filter.AllowRecovery(3.0,0.60)&&!filter.AllowRecovery(3.001,1)&&!filter.AllowRecovery(0,0.599),"recovery rotation/inlier gates");
+    Check(!filter.AllowDepthGrowth(NAN,1)&&!filter.AllowRecovery(0,NAN),"nonfinite confidence gates");
+    cv::Matx44d clamped=cv::Matx44d::eye();clamped(0,0)+=1e-12;
+    Check(DynamicFilter::RotationDegrees(clamped)==0,"rotation acos clamp");
     std::cout<<"Direction, rotation, invalid-depth/bounds, recovery boundaries PASS\n";
     cv::setNumThreads(1);
     cv::Mat gray(480,640,CV_8U);cv::RNG rng(17);rng.fill(gray,cv::RNG::UNIFORM,0,255);
@@ -50,6 +63,24 @@ int main() {
     cv::Mat metric(480,640,CV_32F,cv::Scalar(3));
     std::vector<cv::KeyPoint> keys;
     for(int y=24;y<456;y+=12) for(int x=24;x<616;x+=12) keys.emplace_back(cv::Point2f(x,y),8);
+    for(double step_deg:{1.0,5.0}) {
+        DynamicFilter adaptive(config);DynamicFilter::Result result;
+        for(int t=0;t<=5;++t) {
+            const double angle=t*step_deg*CV_PI/180;
+            const cv::Matx33d R(std::cos(angle),-std::sin(angle),0,std::sin(angle),std::cos(angle),0,0,0,1);
+            cv::Mat image;cv::warpPerspective(gray,image,cv::Mat(K*R*K.inv()),gray.size());
+            result=adaptive.FilterDynamicKeyPoints(image,metric,keys,{},cv::Mat(K),cv::Mat(),10+t/30.0);
+        }
+        Check(result.pose_valid,"synthetic rotating history PnP failed");
+        if(step_deg==1.0) {
+            Check(result.reference_age<5&&result.reference_age>=2&&result.reference_rotation_deg<=3.5,"5 degree history must select closer rotation-safe reference");
+            Check(result.reference_trials>1,"adaptive history was not searched oldest first");
+        } else {
+            Check(result.reference_age==1&&result.reference_rotation_deg>4.0,"all rotating candidates must fall back to previous frame");
+            Check(!result.depth_grow_allowed&&!result.recovery_allowed,"fallback high rotation must close both gates");
+        }
+    }
+    std::cout<<"Rotation-adaptive oldest-safe/fallback history, signed disocclusion and confidence gates PASS\n";
     ORB_SLAM3::SegObject person;person.class_id=0;person.confidence=1;person.bbox=cv::Rect(180,140,240,200);person.is_prior_dynamic=true;
     person.mask=cv::Mat::zeros(gray.size(),CV_8U);person.mask(cv::Rect(180,140,240,200)).setTo(255);
     DynamicFilter::Config recovery;recovery.enable_recovery=true;

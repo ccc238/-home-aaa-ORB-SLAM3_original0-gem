@@ -16,6 +16,7 @@ public:
         bool enable_depth_grow=true;
         int depth_grow_downsample=4, depth_grow_max_radius=80;
         double scene_flow_th=0.08, depth_th=0.10, static_th=0.03;
+        double max_ref_rot_deg=3.5, max_grow_rot_deg=4.0, max_rec_rot_deg=3.0;
     };
     struct Result {
         cv::Mat final_mask, unknown_mask;
@@ -24,6 +25,9 @@ public:
         uint64_t frame_id=0, reference_frame_id=0;
         int reference_age=0, growth_pixels=0;
         double reference_dt=0;
+        double reference_rotation_deg=std::numeric_limits<double>::quiet_NaN(), pnp_inlier_ratio=0;
+        int reference_trials=0, pnp_candidates=0, disocclusion_skipped=0;
+        bool depth_grow_allowed=false, recovery_allowed=false;
         struct InstanceMotion {
             int class_id=0, valid_matches=0;
             cv::Rect bbox;
@@ -51,7 +55,11 @@ public:
     static cv::Matx44d RelativePose(const cv::Matx44d& Tcw,const cv::Matx44d& Trw);
     static double SceneFlowResidual(const cv::Vec3d& Pr,const cv::Vec3d& Pc,const cv::Matx44d& Tcr);
     static bool DepthResidual(const cv::Vec3d& Pc,const cv::Matx44d& Tcr,
-                              const cv::Matx33d& K,const cv::Mat& reference_depth,double& residual);
+                              const cv::Matx33d& K,const cv::Mat& reference_depth,double& residual,
+                              const cv::Mat& reference_prior=cv::Mat(),const cv::Mat& distortion=cv::Mat());
+    static double RotationDegrees(const cv::Matx44d& Tcr);
+    bool AllowDepthGrowth(double rotation_deg,double inlier_ratio) const;
+    bool AllowRecovery(double rotation_deg,double inlier_ratio) const;
     static bool IsStatic(const std::vector<double>& residuals,double threshold=0.03);
     bool IsAnomaly(double e3d,double edepth) const;
     Result FilterDynamicKeyPoints(const cv::Mat& gray,const cv::Mat& depth,

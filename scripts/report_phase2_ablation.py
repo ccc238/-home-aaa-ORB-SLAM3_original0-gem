@@ -30,8 +30,9 @@ def show_export_gaps(timestamps,values):
  return np.insert(timestamps,gaps,np.nan),np.insert(values,gaps,np.nan,axis=0)
 
 def main():
- p=argparse.ArgumentParser(description=__doc__);p.add_argument('--root',type=Path,default=ROOT/'results/phase2_ablation');a=p.parse_args();out=a.root;plots=out/'plots';plots.mkdir(exist_ok=True)
+ p=argparse.ArgumentParser(description=__doc__);p.add_argument('--root',type=Path,default=ROOT/'results/phase2_ablation');p.add_argument('--revision2',action='store_true');a=p.parse_args();out=a.root;plots=out/'plots';plots.mkdir(exist_ok=True)
  inventory=json.loads((out/'inventory.json').read_text());records=[];summary={};audit={'runs':{},'errors':[]};timing_by_mode={m:[] for m in MODES}
+ if a.revision2:inventory=[e for e in inventory if e.get('report_in_matrix',False)]
  for entry in inventory:
   if not entry.get('scheduled',entry['available']):continue
   name=entry['name'];summary[name]={}
@@ -181,7 +182,14 @@ def main():
  assert json.loads((out/'input_sha256.json').read_text())==manifest()
  audit['expected_runs']=expected;audit['recorded_runs']=len(records);audit['status_counts']=dict(Counter(r['status'] for r in records));audit['frames']=sum(r['summary']['frames'] for r in records if r.get('summary'))
  audit['source_hashes_unchanged']=True;audit['m3_core_unchanged']=(ROOT/'src/DynamicFilter.cc').read_bytes()==subprocess.check_output(['git','show','1df9e3b:src/DynamicFilter.cc'],cwd=ROOT)
- assert audit['m3_core_unchanged'], 'Accepted M3 core changed'
+ if not a.revision2:assert audit['m3_core_unchanged'], 'Accepted M3 core changed'
+ else:
+  audit['scheme_a_revision']=True
+  audit['stage1_gate']=json.loads((out/'stage1_gate.json').read_text())
+  assert audit['stage1_gate']['passed'], 'Stage 1 did not pass'
+  audit['m4_sources_unchanged']=all((ROOT/f).read_bytes()==subprocess.check_output(['git','show','4cc0a79:'+f],cwd=ROOT) for f in ['src/ORBextractor.cc','src/Frame.cc','src/Optimizer.cc','src/KeyFrame.cc'])
+  assert audit['m4_sources_unchanged'], 'M4 compensation implementation changed'
+  audit['reused_control_runs']=len(json.loads((out/'reused_controls.json').read_text()))
  audit['metric_count']=sum(len((r.get('summary') or {}).get('metrics',{})) for r in records)
  prior=json.loads((out/'prior_artifacts_sha256.json').read_text())
  audit['prior_artifacts_checked']=len(prior)
@@ -231,5 +239,13 @@ def main():
  else:report.append(f'{expected}次运行及ATE/RPE计算均完成。所有逐帧日志长度与关联文件一致，A1无几何/恢复调用，Baseline无语义/动态筛选/补偿耗时。')
  report+=['','源代码/模型/规范哈希前后一致；几何与补偿参数未微调。保留所有负提升、丢失、子地图和重复时间戳，不将随机波动或已豁免项删除。汇总仅支持表格中实际测量的结论，不宣称所有序列/每次运行均改善。','',
  'Phase 2封板和Phase 3启动等待用户审阅；未开始物体椭球后端。']
+ if a.revision2:
+  report[0]='# Phase 2 v2 / 方案 A：两阶段封板验收报告'
+  for i,line in enumerate(report):
+   if line.startswith('A1开关解耦已修复'):report[i]='方案A遵循更新后的数学规范第2.2~2.3节：最大跨度5帧，最旧旋转≤3.5°参考选择；有符号解遮挡与参考先验掩码过滤；生长≤4°且PnP内点率≥0.50，恢复≤3°且内点率≥0.60。3D/深度/恢复阈值和M4补偿参数不变。Test 1及CTest 3/3通过。'
+   elif line.startswith('图中保留全部原始样本'):report[i]='图中保留全部原始样本，仅在导出时间戳间隔>100ms处断开连线，不进行插值。Bonn box/balloon已在Stage 1实测；详见[Stage 1报告](stage1_report.md)。'
+   elif line.startswith('本轮未暂缓'):report[i]='本总表为6个TUM序列：54次新几何配置运行 + 36次原M5 Baseline/A1控制组结果。控制组直接引用原文件，来源哈希见reused_controls.json。另完成18次Bonn Stage 1运行，不补造Bonn的Baseline/A1。'
+   elif line.startswith('源代码/模型/规范哈希前后一致'):report[i]='方案A源码/模型/规范在正式实验期间哈希保持一致；M4核心源码与参数未改，原M5全部归档哈希不变。保留所有负提升、丢失、子地图、重复时间戳和单次离群结果，不作事后筛选。'
+  report+=['','[Stage 1四序列门槛及诊断](stage1_report.md) · [方案A实验协议](scheme_a_protocol.json) · [控制组复用来源](reused_controls.json)']
  (out/'acceptance.md').write_text('\n'.join(report)+'\n');print(json.dumps({k:audit[k] for k in ['expected_runs','recorded_runs','status_counts','frames']},indent=2))
 if __name__=='__main__':main()

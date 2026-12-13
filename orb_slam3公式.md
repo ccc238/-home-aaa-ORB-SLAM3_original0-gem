@@ -13,7 +13,7 @@ ORB-SLAM3 中相机位姿统一存储为**世界系到相机系的变换** $T_{c
 | $T_{cw} = [R_{cw} \mid t_{cw}]$ | $4 \times 4$ ($SE(3)$) | 世界系 $W \to$ 当前帧相机系 $C$（对应 `Frame::GetPose()`） |
 | $T_{wc} = T_{cw}^{-1}$ | $4 \times 4$ ($SE(3)$) | 当前帧相机系 $C \to$ 世界系 $W$（对应 `Frame::GetPoseInverse()`） |
 | $T_{c,l} = T_{cw} \cdot T_{lw}^{-1}$ | $4 \times 4$ ($SE(3)$) | 上一帧相机系 $L \to$ 当前帧相机系 $C$，满足 $P_c = R_{c,l} P_l + t_{c,l}$ |
-| $T_{c,r} = T_{cw} T_{rw}^{-1}$ | $4 \times 4$ ($SE(3)$) | 参考帧相机系 $R \to$ 当前相机系 $C$；$r=\max(0,t-s)$，$s=$ `Dynamic.RefFrameStride`（默认 5）；$s=1$ 时 $r=l$，退化为原单帧方向 |
+| $T_{c,r} = T_{cw} T_{rw}^{-1}$ | $4 \times 4$ ($SE(3)$) | 参考帧相机系 $R \to$ 当前相机系 $C$；参考帧 $r$ 按第 2.2 节旋转自适应选择，最大跨度 $s=$ `Dynamic.RefFrameStride`（默认5）；$s=1$ 时方向退化为 $r=l$ |
 | $K$ | $3 \times 3$ | 针孔内参矩阵 $\begin{bmatrix} f_x & 0 & c_x \\ 0 & f_y & c_y \\ 0 & 0 & 1 \end{bmatrix}$ |
 | $P = K [R_{cw} \mid t_{cw}]$ | $3 \times 4$ | 相机投影矩阵，将齐次世界点映射至像素齐次坐标 |
 | $D(u, v)$ | 标量（米） | 物理深度值，TUM / Bonn 原始深度图需除以 `DepthMapFactor = 5000.0`，有效范围 $[0.2\text{m}, 6.0\text{m}]$ |
@@ -32,36 +32,39 @@ ORB-SLAM3 中相机位姿统一存储为**世界系到相机系的变换** $T_{c
   $$P_{l,\text{proj}} = R_{c,l}^T (P_c - t_{c,l}) = [X_p, Y_p, z_{\text{proj}}]^T$$
   $$u_{\text{proj}} = f_x \frac{X_p}{z_{\text{proj}}} + c_x, \quad v_{\text{proj}} = f_y \frac{Y_p}{z_{\text{proj}}} + c_y$$
 
-### 2.2 多帧参考基线、3D 运动残差与深度一致性残差
+### 2.2 旋转自适应多帧基线、场景流与非对称解遮挡过滤
 
-帧索引 $t$ 指本次连续 RGB-D 输入段中的帧号。令 $s=$ `Dynamic.RefFrameStride`（正整数，默认 **5**），参考帧为：
-$$r=\max(0,t-s),\qquad T_{c,r}=T_{cw}T_{rw}^{-1}=[R_{c,r}\mid t_{c,r}]$$
-历史缓冲保留最近 $s$ 帧，当前帧入队前取最旧帧作为参考；不足 $s$ 帧时参考第 0 帧，首帧自身不计算运动残差。相邻输入时间戳不递增、间隔超过 0.5s、图像尺寸改变或地图重置时清空缓冲并重新编号。参考基线按帧索引确定，不按墙钟耗时或 GT 决定。默认 30Hz 下约为 $5/30\simeq0.167$s，真实时间差须记录。
+连续 RGB-D 输入帧号为 $t$，历史最多保留 $s=$ `Dynamic.RefFrameStride`（默认 **5**）帧。按 $k=\max(0,t-s),\ldots,t-1$ 从旧到新检查候选：
+$$T_{c,k}=T_{cw}T_{kw}^{-1}=[R_{c,k}\mid t_{c,k}],\qquad
+\Delta\theta_{c,k}=\arccos\!\left(\operatorname{clamp}\left(\frac{\operatorname{tr}(R_{c,k})-1}{2},-1,1\right)\right)\frac{180}{\pi}.$$
+选择旋转角不大于 `Dynamic.MaxRefRotDeg=3.5` 度的最旧有效候选为 $r$；如果没有合格候选，则退化为 $t-1$，即使其旋转超过阈值。若该帧 PnP 也失败，保留先验动态掩码，禁止几何剔除、生长和恢复。预热时从第 0 帧开始检查，首帧不计算运动残差。时间戳不递增、相邻间隔超过 0.5s、尺寸改变或地图重置时清空历史。稳定场景仍选满 5 帧跨度，旋转场景允许收缩；记录实际参考编号、帧龄、时间差、旋转角和尝试次数。
 
-粗位姿仅使用当前及参考帧先验动态掩码之外的候选匹配点。参考相机系 3D 点到当前像素的 PnP 直接输出 $T_{c,r}$，不得把相邻帧的恒速变换直接当作跨 $s$ 帧的变换。第 2.1 节反投影保持不变；其回投公式中的 $l$ 统一替换为 $r$：
-$$P_{r,\mathrm{proj}}=R_{c,r}^{T}(P_c-t_{c,r}),\quad u_{\mathrm{proj}}=f_xX_p/z_{\mathrm{proj}}+c_x,\quad v_{\mathrm{proj}}=f_yY_p/z_{\mathrm{proj}}+c_y$$
+**预跟踪工程映射**：DynamicFilter 在正式位姿优化之前运行，不能使用尚未求出的当前 $T_{cw}$，也不能使用 GT。对每个候选，仅用当前与候选先验动态掩码外的有效双向光流/深度匹配做粗 PnP。参考相机系 3D 到当前像素的 PnP 直接给出上述方向的 $T_{c,k}$，等价于该相机坐标系下的 $T_{cw}T_{kw}^{-1}$；以此计算候选旋转角，成功选中后复用同一组匹配和粗位姿，不把相邻帧恒速变换当成跨帧变换。记录
+$$\rho_{\rm PnP}=\frac{n_{\rm inliers}}{n_{\rm candidates}},$$
+其中分母是实际提交 PnP 的非先验动态候选点数；无候选或求解失败时置信度为 0。
 
-对当前帧与参考帧的有效光流匹配对 $(p_r,p_c)$（两者深度均在 $[0.2,6.0]$ 米）与未匹配当前点分别计算：
+所选同一参考帧 $r$ 用于所有残差与恢复，坐标方向不变：
+$$P_{r,\rm proj}=R_{c,r}^{T}(P_c-t_{c,r}),\quad
+u_{\rm proj}=f_xX_p/z_{\rm proj}+c_x,\quad v_{\rm proj}=f_yY_p/z_{\rm proj}+c_y.$$
+有效深度仍为 $[0.2,6.0]$ 米，TUM/Bonn 原始深度仍除以 5000。匹配点的场景流残差不变：
+$$e_{3D}=\|P_c-(R_{c,r}P_r+t_{c,r})\|_2.$$
+未匹配当前点改用有符号深度残差：
+$$\delta_z=z_{\rm proj}-D_r(u_{\rm proj},v_{\rm proj}).$$
+投影在参考帧先验动态掩码内，或 $\delta_z>+0.10\mathrm m$ 时跳过，不作几何异常投票；后者为前景移开后露出的背景。仅 $\delta_z<-0.10\mathrm m$ 判为深度异常（前景入侵）。相等边界不异常；正深度、投影边界与参考深度有效性检查保留。深度回投使用矫正后针孔坐标，先验掩码查询使用对应原图坐标；有畸变时用标准相机投影映射回原图。有效匹配点仍仅按 $e_{3D}>0.08\mathrm m$ 检测，不除以时间差。
 
-1. **3D 场景流运动残差**：
-   $$e_{3D}=\|P_c-(R_{c,r}P_r+t_{c,r})\|_2$$
-2. **重投影深度一致性残差**（正投影深度、图像内、参考深度有效）：
-   $$e_{\mathrm{depth}}=|z_{\mathrm{proj}}-D_r(u_{\mathrm{proj}},v_{\mathrm{proj}})|$$
-3. **几何异常**：$e_{3D}>0.08\mathrm{m}$ **或** $e_{\mathrm{depth}}>0.10\mathrm{m}$，严格大于；不除以时间差，物理阈值不变。
+**未知目标与深度生长门控**：16×12 网格、每格有效点数≥3、异常比例>50%、8邻域聚类、覆盖非先验语义实例>30%则并入的规则保留。深度生长仅在 `EnableDepthRegionGrow=1` 且
+$$\Delta\theta_{c,r}\le\texttt{Dynamic.MaxGrowRotDeg}=4.0^\circ\quad\land\quad\rho_{\rm PnP}\ge0.50$$
+时执行；否则仅保留网格聚类与语义实例合并。固定深度基准仍为每个种子网格异常点深度中位数 $d_{\rm seed}$，8邻域降采样步长仍为4原图像素，严格深度带与半径仍为
+$$|D_c(p)-d_{\rm seed}|<0.15\mathrm m,\qquad\|p-p_{\rm seed}\|_2\le80\text{ 原图像素}.$$
+种子网格中心和深度基准固定；有效深度、先验动态掩码屏障、最近邻采样、最终统一5×5膨胀均不变。`RefFrameStride=1` 表示仅选择上一帧，但仍执行本版有符号解遮挡及置信门控，不再声称与补丁前完整算法逐帧等价。
 
-**未知目标的深度连续性补全**：保留 16×12 网格、有效点数 ≥3、异常比例 >50%、8 邻域种子聚类及覆盖非先验语义掩码 >30% 时并入完整实例的规则。对每个种子网格内具有有效当前深度的异常点，计算固定基准
-$$d_{\mathrm{seed}}=\operatorname{median}\{D_c(p_k):p_k\text{ 为该网格异常点}\}.$$
-在原始注册深度图的降采样网格上进行 8 邻域局部生长，默认采样步长 `Dynamic.DepthGrowDownsample: 4` 原图像素。候选深度须有效并严格满足
-$$|D_c(p)-d_{\mathrm{seed}}|<0.15\mathrm{m},\qquad \|p-p_{\mathrm{seed}}\|_2\le R_{\max}.$$
-`Dynamic.DepthGrowMaxRadius` 默认 **80 原图像素**；$p_{\mathrm{seed}}$ 是该种子网格中心，固定深度基准与固定半径不随生长链条漂移。仅从种子内满足深度条件的异常采样点启动；无效深度、先验动态掩码和半径外区域禁止穿越。降采样使用最近邻，避免插值制造有效深度。补全区域与种子区域、符合重叠条件的完整语义实例取并集，最后统一 5×5 膨胀。`Dynamic.EnableDepthRegionGrow` 默认开启，可关闭以复现旧网格行为；`s=1` 时参考/位姿/残差/恢复与原单帧实现完全一致，同时关闭区域生长即可复现完整旧算法。
+### 2.3 同参考帧的置信门控静止先验目标恢复
 
-### 2.3 基于同一多帧基线的静止先验动态目标恢复
-
-对每个先验动态实例 $M_i$，收集当前帧与**同一参考帧 $r$**之间、当前像素在 $M_i$ 内的有效匹配点集 $\mathcal P_i$：
-$$|\mathcal P_i|\ge8\quad\text{且}\quad\operatorname{median}_{k\in\mathcal P_i}e_{3D}^{(k)}<0.03\mathrm m.$$
-满足时从最终先验动态并集中移除此实例，恢复其内部特征；否则保留。偶数个样本取中间两项均值。不得用相邻帧的残差替代参考帧残差，不得放宽阈值或采用不同参考帧。
-
-5 帧基线提高慢速运动可观测性，但**不保证所有慢速运动都超过固定阈值**：仍可能存在累计位移低于 0.03m、匹配失败或深度无效的情况，验收以实测为准，不把“彻底避免误恢复”作为未经测试的结论。
+恢复必须同时满足 `EnableStaticRecovery=1`、粗位姿有效、
+$$\Delta\theta_{c,r}\le\texttt{Dynamic.MaxRecRotDeg}=3.0^\circ,\qquad\rho_{\rm PnP}\ge0.60.$$
+任一门控失败，当帧所有先验动态实例保留，不进行静止恢复。通过门控后，对实例 $M_i$ 收集当前与同一参考帧 $r$ 间、当前像素在实例内的有效匹配点 $\mathcal P_i$，仍严格要求
+$$|\mathcal P_i|\ge8\quad\land\quad\operatorname{median}_{k\in\mathcal P_i}e_{3D}^{(k)}<0.03\mathrm m.$$
+偶数样本取中间两值均值；不得混用不同参考帧的残差。满足时从最终先验动态并集中移除此实例并恢复特征，否则保留。角度和内点率门控包含相等边界；3D/深度/恢复物理阈值及全部 M4 补偿参数均不改变。多帧及置信门控降低误恢复风险，但不保证所有慢速运动均可区分，结论仍以两阶段实测为准。
 
 ### 2.4 动态遮挡率与自适应 FAST 补偿（前端护航、后端隔离）
 
@@ -77,7 +80,7 @@ $$|\mathcal P_i|\ge8\quad\text{且}\quad\operatorname{median}_{k\in\mathcal P_i}
    不足有效样本或深度跳变的点在四叉树分配之前剔除。
 4. **前端与 LocalBA 观测降权**：`Frame.mnOrigN` 及其复制到 KeyFrame 的同名边界记录追加前原生点总数；$i\ge\texttt{mnOrigN}$ 为补偿点。`CompInfoWeight=0.5` 同步传入 KeyFrame，PoseOptimization 和 LocalBundleAdjustment 的单目/立体/右目观测统一使用
    $$\Omega_i'=\begin{cases}\Omega_i&i<\texttt{mnOrigN},\\w_{\mathrm{comp}}\Omega_i&i\ge\texttt{mnOrigN}.\end{cases}$$
-5. **永久地图隔离**：补偿点仅允许匹配、重观测已有的永久静态 MapPoint；禁止 UpdateLastFrame 为补偿索引创建临时 VO MapPoint，禁止补偿点创建新的永久 MapPoint（含 RGB-D 初始化及 CreateNewKeyFrame），KeyFrame BoW 排除所有补偿描述子并保留原始索引。已有永久点的补偿观测进入 LocalBA 时按上一式降权。M3 坐标变换、残差、stride=5、深度生长及阈值均不变。
+5. **永久地图隔离**：补偿点仅允许匹配、重观测已有的永久静态 MapPoint；禁止 UpdateLastFrame 为补偿索引创建临时 VO MapPoint，禁止补偿点创建新的永久 MapPoint（含 RGB-D 初始化及 CreateNewKeyFrame），KeyFrame BoW 排除所有补偿描述子并保留原始索引。已有永久点的补偿观测进入 LocalBA 时按上一式降权。M4 补偿规则不变；M3 的自适应参考与解遮挡修订见第 2.2~2.3 节。
 
 ---
 
@@ -145,7 +148,7 @@ $$|\mathcal P_i|\ge8\quad\text{且}\quad\operatorname{median}_{k\in\mathcal P_i}
 Coding Agent 必须为上述核心数学模块编写轻量单元测试，全部通过后再集成进 ORB-SLAM3 主线程：
 
 1. **Test 1（Phase 2 位姿方向校验）**：构造 $T_{cw} = T_{lw} = I_4$ 以及 $T_{cw}$ 沿 $Z$ 轴平移 $+0.5\text{m}$ 的合成点云，断言静止背景点的 $e_{3D} < 10^{-5}\text{m}$、$e_{\text{depth}} < 10^{-5}\text{m}$；若人为移动某点 $0.2\text{m}$，断言被正确检出为异常点。
-   **Test 1 扩展（修订 M3）**：对 stride=1/5 分别验证历史索引 $r=\max(0,t-s)$、预热与重置；每帧人为移动 0.02m 的点在单帧不超过 0.08m、5 帧累计 0.10m 时正确异常；每帧移动 0.01m 的先验动态实例，单帧可恢复但 5 帧累计 0.05m 时不得恢复；静止实例在 stride=5 下仍可恢复。增加真正图像/LK/PnP 管线测试，及深度区域生长的 0.15m 严格边界、无效深度、固定基准、最大半径和先验掩码边界测试。stride=1 且生长关闭须与旧实现逐帧等价。
+   **Test 1 扩展（修订 M3）**：在平稳旋转未超阈值的合成场景，对 stride=1/5 分别验证历史索引 $r=\max(0,t-s)$、预热与重置；每帧人为移动 0.02m 的点在单帧不超过 0.08m、5 帧累计 0.10m 时正确异常；每帧移动 0.01m 的先验动态实例，单帧可恢复但 5 帧累计 0.05m 时不得恢复；静止实例在 stride=5 下仍可恢复。增加真正图像/LK/PnP 管线测试，及深度区域生长的 0.15m 严格边界、无效深度、固定基准、最大半径和先验掩码边界测试。本版另外验证合成5°历史选择≤3.5°的较近参考及上一帧回退；+2.5m解遮挡与参考先验掩码内投影不异常、-2.5m前景入侵异常；高旋转/低PnP内点率下生长和恢复门控，以及阈值相等边界。
 
 2. **Test 2（Phase 3 PCA 右手系校验）**：随机生成 100 组不同朝向的 3D 盒状点云做 PCA 初始化，断言所有输出旋转矩阵满足 $\|R^T R - I_3\|_F < 10^{-5}$ 且 $\det(R) = +1.0$。
 3. **Test 3（Phase 3 对偶椭球解析投影校验）**：设 $T_{cw} = I_4$，$f_x = f_y = 500, c_x = 320, c_y = 240$，在 $(0, 0, 2.0\text{m})$ 放置半径 $s = [0.5, 0.5, 0.5]^T$ 的正球体，断言投影框中心严格为 $(320, 240)$，且精确解析半宽等于 $f_x \cdot \frac{r}{\sqrt{Z^2 - r^2}} = 500 \cdot \frac{0.5}{\sqrt{3.75}} \approx 129.10\text{px}$。
