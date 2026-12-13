@@ -37,7 +37,7 @@ int main(int argc,char** argv) {
         if(!association) throw std::runtime_error("Cannot open association");
         std::ofstream csv(std::string(argv[5])+"/frames.csv");
         if(!csv) throw std::runtime_error("Create output_dir before running");
-        csv << "input_id,timestamp,tracking_state,semantic_frame_id,semantic_timestamp,inferred,semantic_ms,objects,dynamic_pixels,static_inliers,filtered_features,recovered_objects,recovered_features,pose_valid,pose_inliers,valid_matches,seed_cells,unknown_clusters,unknown_pixels,geometry_frame_id,reference_frame_id,reference_age,reference_dt,growth_pixels,occlusion_ratio,compensation_triggered,static_before,static_after,compensated_features,compensation_ms,compensation_ini,compensation_min,compensation_budget,compensation_margin,compensation_weight,original_features,reference_rotation_deg,pnp_candidates,pnp_inlier_ratio,reference_trials,depth_grow_allowed,recovery_allowed,disocclusion_skipped\n";
+        csv << "input_id,timestamp,tracking_state,semantic_frame_id,semantic_timestamp,inferred,semantic_ms,objects,dynamic_pixels,static_inliers,filtered_features,recovered_objects,recovered_features,pose_valid,pose_inliers,valid_matches,seed_cells,unknown_clusters,unknown_pixels,geometry_frame_id,reference_frame_id,reference_age,reference_dt,growth_pixels,occlusion_ratio,compensation_triggered,static_before,static_after,compensated_features,compensation_ms,compensation_ini,compensation_min,compensation_budget,compensation_margin,compensation_weight,original_features,reference_rotation_deg,pnp_candidates,pnp_inlier_ratio,reference_trials,depth_grow_allowed,recovery_allowed,disocclusion_skipped,pre_reference_age,pre_reference_rotation_deg,pre_reference_translation_m,reference_translation_m,reference_fallback,unknown_pixels_before_guard,unknown_mask_ratio,unknown_mask_guard_triggered\n";
         std::ofstream timing(std::string(argv[5])+"/timing_log.csv");
         timing << "frame_id,t_semantic_ms,t_semantic_compute_ms,t_dynamic_filter_ms,t_occlusion_comp_ms,t_total_track_ms,r_occ,n_static,inferred,tracking_state\n";
         ORB_SLAM3::System slam(argv[1],argv[2],ORB_SLAM3::System::RGBD,viewer);
@@ -126,7 +126,9 @@ int main(int argc,char** argv) {
                 << ',' << geometry.compensation_budget << ',' << geometry.compensation_margin << ',' << geometry.compensation_weight
                 << ',' << geometry.original_features << ',' << geometry.reference_rotation_deg << ',' << geometry.pnp_candidates
                 << ',' << geometry.pnp_inlier_ratio << ',' << geometry.reference_trials << ',' << geometry.depth_grow_allowed
-                << ',' << geometry.recovery_allowed << ',' << geometry.disocclusion_skipped << '\n';
+                << ',' << geometry.recovery_allowed << ',' << geometry.disocclusion_skipped << ',' << geometry.pre_reference_age << ',' << geometry.pre_reference_rotation_deg
+                << ',' << geometry.pre_reference_translation_m << ',' << geometry.reference_translation_m << ',' << geometry.reference_fallback
+                << ',' << geometry.unknown_pixels_before_guard << ',' << geometry.unknown_mask_ratio << ',' << geometry.unknown_mask_guard_triggered << '\n';
             const int unknown_pixels=geometry.unknown_mask.empty()?0:cv::countNonZero(geometry.unknown_mask);
             const bool new_unknown_peak=unknown_pixels>best_unknown;
             best_unknown=std::max(best_unknown,unknown_pixels);

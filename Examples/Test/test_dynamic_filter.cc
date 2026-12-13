@@ -5,6 +5,12 @@
 #include <stdexcept>
 using ORB_SLAM3::DynamicFilter;
 void Check(bool x,const char* message) { if(!x) throw std::runtime_error(message); }
+DynamicFilter::Result Run(DynamicFilter& filter,const cv::Mat& gray,const cv::Mat& depth,
+    const std::vector<cv::KeyPoint>& keys,const std::vector<ORB_SLAM3::SegObject>& objects,
+    const cv::Mat& K,const cv::Mat& distortion,double timestamp) {
+    auto result=filter.FilterDynamicKeyPoints(gray,depth,keys,objects,K,distortion,timestamp);
+    filter.RecordTrackedPose(timestamp,cv::Matx44d::eye());return result;
+}
 int main() {
  try {
     DynamicFilter::Config config;DynamicFilter filter(config);
@@ -63,50 +69,77 @@ int main() {
     cv::Mat metric(480,640,CV_32F,cv::Scalar(3));
     std::vector<cv::KeyPoint> keys;
     for(int y=24;y<456;y+=12) for(int x=24;x<616;x+=12) keys.emplace_back(cv::Point2f(x,y),8);
-    for(double step_deg:{1.0,5.0}) {
+    for(double step_deg:{0.8,5.0}) {
         DynamicFilter adaptive(config);DynamicFilter::Result result;
         for(int t=0;t<=5;++t) {
             const double angle=t*step_deg*CV_PI/180;
             const cv::Matx33d R(std::cos(angle),-std::sin(angle),0,std::sin(angle),std::cos(angle),0,0,0,1);
             cv::Mat image;cv::warpPerspective(gray,image,cv::Mat(K*R*K.inv()),gray.size());
-            result=adaptive.FilterDynamicKeyPoints(image,metric,keys,{},cv::Mat(K),cv::Mat(),10+t/30.0);
+            result=Run(adaptive,image,metric,keys,{},cv::Mat(K),cv::Mat(),10+t/30.0);
+            cv::Matx44d pose=cv::Matx44d::eye();for(int r=0;r<3;++r) for(int c=0;c<3;++c) pose(r,c)=R(r,c);
+            adaptive.RecordTrackedPose(10+t/30.0,pose);
         }
-        Check(result.pose_valid,"synthetic rotating history PnP failed");
-        if(step_deg==1.0) {
-            Check(result.reference_age<5&&result.reference_age>=2&&result.reference_rotation_deg<=3.5,"5 degree history must select closer rotation-safe reference");
-            Check(result.reference_trials>1,"adaptive history was not searched oldest first");
-        } else {
-            Check(result.reference_age==1&&result.reference_rotation_deg>4.0,"all rotating candidates must fall back to previous frame");
-            Check(!result.depth_grow_allowed&&!result.recovery_allowed,"fallback high rotation must close both gates");
-        }
+        Check(result.pose_valid&&result.reference_trials<=2,"bounded rotation PnP attempts");
+        if(step_deg==0.8) Check(result.reference_age==4&&result.reference_trials==1,"pose-preselected oldest rotation-safe reference");
+        else Check(result.reference_age==1&&result.reference_trials==1&&!result.depth_grow_allowed&&!result.recovery_allowed,"high rotation previous-frame fallback");
     }
-    std::cout<<"Rotation-adaptive oldest-safe/fallback history, signed disocclusion and confidence gates PASS\n";
+    DynamicFilter accelerating(config);DynamicFilter::Result fallback;
+    for(int t=0;t<=5;++t) {
+        const double angle=(t==5?6.2:t*0.8)*CV_PI/180;
+        const cv::Matx33d R(std::cos(angle),-std::sin(angle),0,std::sin(angle),std::cos(angle),0,0,0,1);
+        cv::Mat image;cv::warpPerspective(gray,image,cv::Mat(K*R*K.inv()),gray.size());
+        fallback=Run(accelerating,image,metric,keys,{},cv::Mat(K),cv::Mat(),15+t/30.0);
+        cv::Matx44d pose=cv::Matx44d::eye();for(int r=0;r<3;++r) for(int c=0;c<3;++c) pose(r,c)=R(r,c);
+        accelerating.RecordTrackedPose(15+t/30.0,pose);
+    }
+    Check(fallback.pose_valid&&fallback.reference_fallback&&fallback.reference_age==1&&fallback.reference_trials==2,"accelerated current rotation must permit exactly one fallback");
+    DynamicFilter translated(config);DynamicFilter::Result selected;
+    for(int t=0;t<7;++t) {
+        cv::Matx44d pose=cv::Matx44d::eye();pose(0,3)=t*0.045;
+        cv::Matx33d H=cv::Matx33d::eye();H(0,2)=t*0.045*500/3;
+        cv::Mat image;cv::warpPerspective(gray,image,cv::Mat(H),gray.size());
+        selected=Run(translated,image,metric,keys,{},cv::Mat(K),cv::Mat(),20+t/30.0);
+        translated.RecordTrackedPose(20+t/30.0,pose);
+    }
+    Check(selected.pre_reference_age==3&&selected.pre_reference_translation_m<=0.12,"translation preselection must shrink baseline");
+    Check(selected.reference_trials==1&&!selected.reference_fallback,"pose preselection must not repeat unnecessary LK/PnP");
+    Check(filter.MergeInstance(51,100)&&!filter.MergeInstance(50,100)&&!filter.MergeInstance(49,100),"strict 0.50 instance merge boundary");
+    cv::Mat reliable=cv::Mat::zeros(10,10,CV_8U);reliable.at<uchar>(9,9)=255;
+    for(int count:{22,35,36}) {
+        DynamicFilter::Result guarded;guarded.unknown_mask=cv::Mat::zeros(10,10,CV_8U);
+        for(int i=0;i<count;++i) guarded.unknown_mask.at<uchar>(i/10,i%10)=255;
+        guarded.final_mask=cv::Mat::zeros(10,10,CV_8U);guarded.recovered_objects=1;
+        Check(filter.GuardUnknownMask(guarded,reliable)==(count>35),"strict unknown-area guard threshold");
+        Check(cv::countNonZero(guarded.unknown_mask)==(count>35?0:count),"unknown mask guard retention");
+        if(count>35) Check(cv::countNonZero(guarded.final_mask)==1&&guarded.final_mask.at<uchar>(9,9)&&guarded.recovered_objects==0,"guard must restore reliable prior despite recovery");
+    }
+    std::cout<<"Pose preselection, bounded LK/PnP, mask sanity guard and 0.50 merge PASS\n";
     ORB_SLAM3::SegObject person;person.class_id=0;person.confidence=1;person.bbox=cv::Rect(180,140,240,200);person.is_prior_dynamic=true;
     person.mask=cv::Mat::zeros(gray.size(),CV_8U);person.mask(cv::Rect(180,140,240,200)).setTo(255);
     DynamicFilter::Config recovery;recovery.enable_recovery=true;
     DynamicFilter recover(recovery);
-    auto first=recover.FilterDynamicKeyPoints(gray,metric,keys,{person},cv::Mat(K),cv::Mat(),1.0);
+    auto first=Run(recover,gray,metric,keys,{person},cv::Mat(K),cv::Mat(),1.0);
     Check(cv::countNonZero(first.final_mask)>0,"first-frame semantic protection");
-    auto second=recover.FilterDynamicKeyPoints(gray,metric,keys,{person},cv::Mat(K),cv::Mat(),1.033);
+    auto second=Run(recover,gray,metric,keys,{person},cv::Mat(K),cv::Mat(),1.033);
     Check(second.pose_valid&&second.recovered_objects==1&&second.recovered_features>0&&cv::countNonZero(second.final_mask)==0,"stationary recovery pipeline");
     recovery.enable_recovery=false;DynamicFilter no_recover(recovery);
-    no_recover.FilterDynamicKeyPoints(gray,metric,keys,{person},cv::Mat(K),cv::Mat(),1.0);
-    auto kept=no_recover.FilterDynamicKeyPoints(gray,metric,keys,{person},cv::Mat(K),cv::Mat(),1.033);
+    Run(no_recover,gray,metric,keys,{person},cv::Mat(K),cv::Mat(),1.0);
+    auto kept=Run(no_recover,gray,metric,keys,{person},cv::Mat(K),cv::Mat(),1.033);
     Check(cv::countNonZero(kept.final_mask)>0,"recovery off must retain prior mask");
     DynamicFilter::Config cluster;cluster.enable_cluster=true;DynamicFilter unknown(cluster);
     cv::Mat moving=gray.clone();gray(cv::Rect(180,140,240,200)).copyTo(moving(cv::Rect(196,140,240,200)));
-    unknown.FilterDynamicKeyPoints(gray,metric,keys,{},cv::Mat(K),cv::Mat(),1.0);
-    auto motion=unknown.FilterDynamicKeyPoints(moving,metric,keys,{},cv::Mat(K),cv::Mat(),1.033);
+    Run(unknown,gray,metric,keys,{},cv::Mat(K),cv::Mat(),1.0);
+    auto motion=Run(unknown,moving,metric,keys,{},cv::Mat(K),cv::Mat(),1.033);
     Check(motion.pose_valid&&motion.seed_cells>0&&motion.clusters>0&&cv::countNonZero(motion.unknown_mask)>0,"unknown motion pipeline");
     unknown.Reset();
-    auto reset=unknown.FilterDynamicKeyPoints(gray,metric,keys,{},cv::Mat(K),cv::Mat(),2.0);
+    auto reset=Run(unknown,gray,metric,keys,{},cv::Mat(K),cv::Mat(),2.0);
     Check(!reset.pose_valid&&cv::countNonZero(reset.final_mask)==0,"reset temporal isolation");
     cv::Mat varying_depth(480,640,CV_32F);
     for(int y=0;y<varying_depth.rows;++y) for(int x=0;x<varying_depth.cols;++x) varying_depth.at<float>(y,x)=1.0f+0.002f*x+0.001f*y;
     const cv::Mat original_depth=varying_depth.clone();
     cv::Mat distortion=(cv::Mat_<double>(1,5)<<0.039903,-0.099343,-0.000730,-0.000144,0);
     DynamicFilter distorted(cluster);
-    distorted.FilterDynamicKeyPoints(gray,varying_depth,keys,{},cv::Mat(K),distortion,1.0);
+    Run(distorted,gray,varying_depth,keys,{},cv::Mat(K),distortion,1.0);
     Check(cv::norm(varying_depth,original_depth,cv::NORM_INF)==0,"depth rectification modified caller input");
     // Reference indices, warm-up and genuinely tracked slow motion (no GT input).
     DynamicFilter::Config one_cfg;one_cfg.enable_recovery=true;one_cfg.ref_frame_stride=1;
@@ -120,9 +153,9 @@ int main() {
         gray(source).copyTo(image(target));
         auto moving_person=person;moving_person.bbox=target;
         moving_person.mask=cv::Mat::zeros(gray.size(),CV_8U);moving_person.mask(target).setTo(255);
-        single_result=one.FilterDynamicKeyPoints(image,metric,keys,{moving_person},cv::Mat(K),cv::Mat(),1.0+t/30.0);
-        long_result=five.FilterDynamicKeyPoints(image,metric,keys,{moving_person},cv::Mat(K),cv::Mat(),1.0+t/30.0);
-        stationary_result=stationary.FilterDynamicKeyPoints(gray,metric,keys,{person},cv::Mat(K),cv::Mat(),1.0+t/30.0);
+        single_result=Run(one,image,metric,keys,{moving_person},cv::Mat(K),cv::Mat(),1.0+t/30.0);
+        long_result=Run(five,image,metric,keys,{moving_person},cv::Mat(K),cv::Mat(),1.0+t/30.0);
+        stationary_result=Run(stationary,gray,metric,keys,{person},cv::Mat(K),cv::Mat(),1.0+t/30.0);
         Check(single_result.reference_frame_id==static_cast<uint64_t>(std::max(0,t-1)),"stride1 reference index");
         Check(long_result.reference_frame_id==static_cast<uint64_t>(std::max(0,t-5)),"stride5 reference/warm-up index");
         Check(long_result.reference_age==std::min(t,5),"reference age");
@@ -138,9 +171,9 @@ int main() {
     Check(filter.IsAnomaly(DynamicFilter::SceneFlowResidual(cv::Vec3d(0,0,2),cv::Vec3d(0.10,0,2),identity),NAN),"slow five-frame detection");
     Check(DynamicFilter::IsStatic(std::vector<double>(8,0.01))&&!DynamicFilter::IsStatic(std::vector<double>(8,0.05)),"recovery same long baseline");
     five.Reset();
-    auto cleared=five.FilterDynamicKeyPoints(gray,metric,keys,{},cv::Mat(K),cv::Mat(),3.0);
+    auto cleared=Run(five,gray,metric,keys,{},cv::Mat(K),cv::Mat(),3.0);
     Check(cleared.frame_id==0&&cleared.reference_age==0&&!cleared.pose_valid,"history reset restarts frame numbering");
-    auto gap=five.FilterDynamicKeyPoints(gray,metric,keys,{},cv::Mat(K),cv::Mat(),4.0);
+    auto gap=Run(five,gray,metric,keys,{},cv::Mat(K),cv::Mat(),4.0);
     Check(gap.frame_id==0&&!gap.pose_valid,"adjacent timestamp gap clears history");
     // Fixed seed depth: interior completion without crossing the background or radius.
     cv::Mat grow_depth(480,640,CV_32F,cv::Scalar(4));

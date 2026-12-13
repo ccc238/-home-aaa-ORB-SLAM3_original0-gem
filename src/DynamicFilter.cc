@@ -28,8 +28,12 @@ bool MaskAt(const cv::Mat& m,const cv::Point2f& p) {
 DynamicFilter::DynamicFilter(const Config& config): config_(config) {
     if(config_.ref_frame_stride<1 || config_.depth_grow_downsample<1 || config_.depth_grow_max_radius<1)
         throw std::invalid_argument("DynamicFilter stride, depth sampling and growth radius must be positive");
-    for(double value:{config_.max_ref_rot_deg,config_.max_grow_rot_deg,config_.max_rec_rot_deg})
+    for(double value:{config_.max_pre_ref_rot_deg,config_.max_ref_rot_deg,config_.max_grow_rot_deg,config_.max_rec_rot_deg})
         if(!std::isfinite(value)||value<=0||value>180) throw std::invalid_argument("DynamicFilter rotation limits must be in (0,180]");
+    for(double value:{config_.max_pre_ref_trans_m,config_.max_ref_trans_m})
+        if(!std::isfinite(value)||value<=0) throw std::invalid_argument("Invalid reference translation threshold");
+    for(double value:{config_.max_unknown_mask_ratio,config_.unknown_instance_merge_ratio})
+        if(!std::isfinite(value)||value<=0||value>1) throw std::invalid_argument("Invalid dynamic mask ratio");
 }
 bool DynamicFilter::ValidDepth(double d) { return std::isfinite(d)&&d>=0.2&&d<=6.0; }
 cv::Vec3d DynamicFilter::BackProject(const cv::Point2f& p,double d,const cv::Matx33d& K) {
@@ -84,6 +88,36 @@ bool DynamicFilter::IsStatic(const std::vector<double>& residuals,double thresho
 }
 bool DynamicFilter::IsAnomaly(double a,double b) const {
     return (std::isfinite(a)&&a>config_.scene_flow_th)||(std::isfinite(b)&&b<-config_.depth_th);
+}
+void DynamicFilter::RecordTrackedPose(double timestamp,const cv::Matx44d& Tcw,bool valid) {
+    if(history_.empty()||history_.back().timestamp!=timestamp) return;
+    history_.back().pose_valid=valid&&cv::checkRange(cv::Mat(Tcw));
+    if(history_.back().pose_valid) history_.back().Tcw=Tcw;
+}
+size_t DynamicFilter::SelectReference() const {
+    if(history_.empty()) return 0;
+    const size_t latest=history_.size()-1;
+    if(!history_.back().pose_valid) return latest;
+    for(size_t i=0;i<history_.size();++i) if(history_[i].pose_valid) {
+        const auto T=RelativePose(history_.back().Tcw,history_[i].Tcw);
+        if(RotationDegrees(T)<=config_.max_pre_ref_rot_deg &&
+           cv::norm(cv::Vec3d(T(0,3),T(1,3),T(2,3)))<=config_.max_pre_ref_trans_m) return i;
+    }
+    return latest;
+}
+bool DynamicFilter::MergeInstance(int overlap,int area) const {
+    return area>0&&overlap>config_.unknown_instance_merge_ratio*area;
+}
+bool DynamicFilter::GuardUnknownMask(Result& result,const cv::Mat& prior) const {
+    result.unknown_pixels_before_guard=cv::countNonZero(result.unknown_mask);
+    result.unknown_mask_ratio=double(result.unknown_pixels_before_guard)/result.unknown_mask.total();
+    result.unknown_mask_guard_triggered=result.unknown_mask_ratio>config_.max_unknown_mask_ratio;
+    if(result.unknown_mask_guard_triggered) {
+        result.unknown_mask.setTo(0);result.final_mask=prior.clone();result.growth_pixels=0;
+        result.recovered_objects=result.recovered_features=0;
+        for(auto& instance:result.instance_motion) instance.recovered=false;
+    }
+    return result.unknown_mask_guard_triggered;
 }
 void DynamicFilter::Reset() { history_.clear(); next_frame_id_=0; }
 cv::Mat DynamicFilter::GrowDepthRegion(const cv::Mat& depth,const cv::Mat& prior,
@@ -159,14 +193,18 @@ DynamicFilter::Result DynamicFilter::FilterDynamicKeyPoints(const cv::Mat& gray,
         std::vector<cv::Point2f> reference_pixels,back,current_un,reference_un;
         std::vector<uchar> ok,okback; std::vector<float> error,errorback;
         std::vector<bool> matched;
-        size_t selected=history_.size()-1;
-        // Each candidate PnP directly estimates T_c,k before the native Track pose exists.
-        // Reuse the first accepted candidate; if none qualifies, use the latest frame.
-        for(size_t candidate=0;candidate<history_.size();++candidate) {
-            const auto& reference=history_[candidate];
-            selected=candidate;++result.reference_trials;
+        size_t selected=SelectReference();
+        result.pre_reference_age=int(result.frame_id-history_[selected].id);
+        if(history_.back().pose_valid&&history_[selected].pose_valid) {
+            const auto pre=RelativePose(history_.back().Tcw,history_[selected].Tcw);
+            result.pre_reference_rotation_deg=RotationDegrees(pre);
+            result.pre_reference_translation_m=cv::norm(cv::Vec3d(pre(0,3),pre(1,3),pre(2,3)));
+        }
+        for(int attempt=0;attempt<2;++attempt) {
+            const auto& reference=history_[selected];
+            ++result.reference_trials;
             result.pose_valid=false;result.pose_inliers=0;result.Tcr=cv::Matx44d::eye();
-            result.reference_rotation_deg=invalid;result.pnp_inlier_ratio=0;
+            result.reference_rotation_deg=invalid;result.reference_translation_m=invalid;result.pnp_inlier_ratio=0;
             cv::calcOpticalFlowPyrLK(gray,reference.gray,current,reference_pixels,ok,error,cv::Size(21,21),3);
             cv::calcOpticalFlowPyrLK(reference.gray,gray,reference_pixels,back,okback,errorback,cv::Size(21,21),3);
             current_un=current; reference_un=reference_pixels;
@@ -199,8 +237,12 @@ DynamicFilter::Result DynamicFilter::FilterDynamicKeyPoints(const cv::Mat& gray,
             if(result.pose_valid) {
                 result.reference_rotation_deg=RotationDegrees(result.Tcr);
                 result.pnp_inlier_ratio=double(result.pose_inliers)/result.pnp_candidates;
-                if(result.reference_rotation_deg<=config_.max_ref_rot_deg) break;
+                result.reference_translation_m=cv::norm(cv::Vec3d(result.Tcr(0,3),result.Tcr(1,3),result.Tcr(2,3)));
             }
+            const bool degraded=!result.pose_valid||result.pnp_inlier_ratio<0.65||
+                result.reference_rotation_deg>config_.max_ref_rot_deg||result.reference_translation_m>config_.max_ref_trans_m;
+            if(!degraded||selected==history_.size()-1) break;
+            selected=history_.size()-1;result.reference_fallback=true;
         }
         const auto& reference=history_[selected];
         result.reference_frame_id=reference.id;
@@ -260,19 +302,19 @@ DynamicFilter::Result DynamicFilter::FilterDynamicKeyPoints(const cv::Mat& gray,
                     cv::bitwise_or(result.unknown_mask,component,result.unknown_mask);
                     for(const auto& o:objects) if(!o.is_prior_dynamic&&!o.mask.empty()) {
                         cv::Mat overlap;cv::bitwise_and(component,o.mask,overlap);
-                        if(cv::countNonZero(overlap)>0.30*cv::countNonZero(o.mask)) cv::bitwise_or(result.unknown_mask,o.mask,result.unknown_mask);
+                        if(MergeInstance(cv::countNonZero(overlap),cv::countNonZero(o.mask))) cv::bitwise_or(result.unknown_mask,o.mask,result.unknown_mask);
                     }
                 }
                 cv::Mat extra;cv::bitwise_not(result.unknown_mask,extra);cv::bitwise_and(extra,grown,extra);
                 result.growth_pixels=cv::countNonZero(extra);
                 cv::bitwise_or(result.unknown_mask,grown,result.unknown_mask);
-                // Completion may bring a semantic instance above the same 30% threshold.
+                // Completion may bring a semantic instance above the configured instance threshold.
                 if(config_.enable_depth_grow) for(const auto& object:objects) if(!object.is_prior_dynamic&&!object.mask.empty()) {
                     cv::Mat overlap;cv::bitwise_and(result.unknown_mask,object.mask,overlap);
-                    if(cv::countNonZero(overlap)>0.30*cv::countNonZero(object.mask))
+                    if(MergeInstance(cv::countNonZero(overlap),cv::countNonZero(object.mask)))
                         cv::bitwise_or(result.unknown_mask,object.mask,result.unknown_mask);
                 }
-                cv::bitwise_or(result.final_mask,result.unknown_mask,result.final_mask);
+                if(!GuardUnknownMask(result,prior)) cv::bitwise_or(result.final_mask,result.unknown_mask,result.final_mask);
             }
         }
     }

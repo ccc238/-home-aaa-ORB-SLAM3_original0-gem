@@ -16,6 +16,8 @@ public:
         bool enable_depth_grow=true;
         int depth_grow_downsample=4, depth_grow_max_radius=80;
         double scene_flow_th=0.08, depth_th=0.10, static_th=0.03;
+        double max_pre_ref_rot_deg=3.0, max_pre_ref_trans_m=0.12, max_ref_trans_m=0.15;
+        double max_unknown_mask_ratio=0.35, unknown_instance_merge_ratio=0.50;
         double max_ref_rot_deg=3.5, max_grow_rot_deg=4.0, max_rec_rot_deg=3.0;
     };
     struct Result {
@@ -26,6 +28,10 @@ public:
         int reference_age=0, growth_pixels=0;
         double reference_dt=0;
         double reference_rotation_deg=std::numeric_limits<double>::quiet_NaN(), pnp_inlier_ratio=0;
+        double pre_reference_rotation_deg=std::numeric_limits<double>::quiet_NaN(), pre_reference_translation_m=std::numeric_limits<double>::quiet_NaN();
+        double reference_translation_m=std::numeric_limits<double>::quiet_NaN(), unknown_mask_ratio=0;
+        int pre_reference_age=0, unknown_pixels_before_guard=0;
+        bool reference_fallback=false, unknown_mask_guard_triggered=false;
         int reference_trials=0, pnp_candidates=0, disocclusion_skipped=0;
         bool depth_grow_allowed=false, recovery_allowed=false;
         struct InstanceMotion {
@@ -68,11 +74,17 @@ public:
     // Raw registered metric depth and raw seed coordinates, with a fixed depth band.
     cv::Mat GrowDepthRegion(const cv::Mat& depth,const cv::Mat& prior,
         const std::vector<cv::Point2f>& abnormal_points) const;
+    void RecordTrackedPose(double timestamp,const cv::Matx44d& Tcw,bool valid=true);
+    size_t SelectReference() const;
+    bool MergeInstance(int overlap,int area) const;
+    bool GuardUnknownMask(Result& result,const cv::Mat& prior) const;
     void Reset();
 private:
     Config config_;
     struct HistoryFrame {
         cv::Mat gray, depth, prior;
+        cv::Matx44d Tcw=cv::Matx44d::eye();
+        bool pose_valid=false;
         double timestamp=0;
         uint64_t id=0;
     };

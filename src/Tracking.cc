@@ -61,6 +61,11 @@ Tracking::Tracking(System *pSys, ORBVocabulary* pVoc, FrameDrawer *pFrameDrawer,
     readThreshold("Dynamic.DepthResidualTh",dynamicConfig.depth_th);
     readThreshold("Dynamic.StaticRecoveryTh",dynamicConfig.static_th);
     readThreshold("Dynamic.MaxRefRotDeg",dynamicConfig.max_ref_rot_deg);
+    readThreshold("Dynamic.MaxPreRefRotDeg",dynamicConfig.max_pre_ref_rot_deg);
+    readThreshold("Dynamic.MaxPreRefTransM",dynamicConfig.max_pre_ref_trans_m);
+    readThreshold("Dynamic.MaxRefTransM",dynamicConfig.max_ref_trans_m);
+    readThreshold("Dynamic.MaxUnknownMaskRatio",dynamicConfig.max_unknown_mask_ratio);
+    readThreshold("Dynamic.UnknownInstanceMergeRatio",dynamicConfig.unknown_instance_merge_ratio);
     readThreshold("Dynamic.MaxGrowRotDeg",dynamicConfig.max_grow_rot_deg);
     readThreshold("Dynamic.MaxRecRotDeg",dynamicConfig.max_rec_rot_deg);
     auto readPositiveInt=[&](const char* key,int& value) {
@@ -1619,6 +1624,15 @@ Sophus::SE3f Tracking::GrabImageRGBD(const cv::Mat &imRGB,const cv::Mat &imD, co
 #endif
 
     Track();
+    if(mpDynamicFilter) {
+        cv::Matx44d tracked=cv::Matx44d::eye();
+        const bool valid=mState==OK&&mCurrentFrame.isSet();
+        if(valid) {
+            const Eigen::Matrix4f pose=mCurrentFrame.GetPose().matrix();
+            for(int r=0;r<4;++r) for(int c=0;c<4;++c) tracked(r,c)=pose(r,c);
+        }
+        mpDynamicFilter->RecordTrackedPose(timestamp,tracked,valid);
+    }
 
     return mCurrentFrame.GetPose();
 }
