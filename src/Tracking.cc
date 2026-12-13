@@ -60,6 +60,7 @@ Tracking::Tracking(System *pSys, ORBVocabulary* pVoc, FrameDrawer *pFrameDrawer,
     readThreshold("Dynamic.SceneFlowTh",dynamicConfig.scene_flow_th);
     readThreshold("Dynamic.DepthResidualTh",dynamicConfig.depth_th);
     readThreshold("Dynamic.StaticRecoveryTh",dynamicConfig.static_th);
+    readThreshold("Dynamic.FallbackPnPInlierRatio",dynamicConfig.fallback_pnp_inlier_ratio);
     readThreshold("Dynamic.MaxRefRotDeg",dynamicConfig.max_ref_rot_deg);
     readThreshold("Dynamic.MaxPreRefRotDeg",dynamicConfig.max_pre_ref_rot_deg);
     readThreshold("Dynamic.MaxPreRefTransM",dynamicConfig.max_pre_ref_trans_m);
@@ -75,6 +76,7 @@ Tracking::Tracking(System *pSys, ORBVocabulary* pVoc, FrameDrawer *pFrameDrawer,
             throw std::invalid_argument(std::string("Invalid positive integer: ")+key);
         value=static_cast<int>(candidate);
     };
+    readPositiveInt("Dynamic.MinRecRefAge",dynamicConfig.min_rec_ref_age);
     readPositiveInt("Dynamic.RefFrameStride",dynamicConfig.ref_frame_stride);
     readPositiveInt("Dynamic.DepthGrowDownsample",dynamicConfig.depth_grow_downsample);
     readPositiveInt("Dynamic.DepthGrowMaxRadius",dynamicConfig.depth_grow_max_radius);

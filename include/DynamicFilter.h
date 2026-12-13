@@ -12,13 +12,14 @@ class DynamicFilter {
 public:
     struct Config {
         bool enable_cluster=false, enable_recovery=false;
-        int ref_frame_stride=5;
+        int ref_frame_stride=5, min_rec_ref_age=4;
+        double fallback_pnp_inlier_ratio=0.40;
         bool enable_depth_grow=true;
         int depth_grow_downsample=4, depth_grow_max_radius=80;
         double scene_flow_th=0.08, depth_th=0.10, static_th=0.03;
-        double max_pre_ref_rot_deg=3.0, max_pre_ref_trans_m=0.12, max_ref_trans_m=0.15;
-        double max_unknown_mask_ratio=0.35, unknown_instance_merge_ratio=0.50;
-        double max_ref_rot_deg=3.5, max_grow_rot_deg=4.0, max_rec_rot_deg=3.0;
+        double max_pre_ref_rot_deg=3.0, max_pre_ref_trans_m=0.12, max_ref_trans_m=0.18;
+        double max_unknown_mask_ratio=0.35, unknown_instance_merge_ratio=0.30;
+        double max_ref_rot_deg=4.0, max_grow_rot_deg=4.0, max_rec_rot_deg=3.0;
     };
     struct Result {
         cv::Mat final_mask, unknown_mask;
@@ -26,7 +27,7 @@ public:
         cv::Matx44d Tcr=cv::Matx44d::eye(); // reference camera -> current camera
         uint64_t frame_id=0, reference_frame_id=0;
         int reference_age=0, growth_pixels=0;
-        double reference_dt=0;
+        double reference_dt=0, initial_pnp_inlier_ratio=0;
         double reference_rotation_deg=std::numeric_limits<double>::quiet_NaN(), pnp_inlier_ratio=0;
         double pre_reference_rotation_deg=std::numeric_limits<double>::quiet_NaN(), pre_reference_translation_m=std::numeric_limits<double>::quiet_NaN();
         double reference_translation_m=std::numeric_limits<double>::quiet_NaN(), unknown_mask_ratio=0;
@@ -65,7 +66,8 @@ public:
                               const cv::Mat& reference_prior=cv::Mat(),const cv::Mat& distortion=cv::Mat());
     static double RotationDegrees(const cv::Matx44d& Tcr);
     bool AllowDepthGrowth(double rotation_deg,double inlier_ratio) const;
-    bool AllowRecovery(double rotation_deg,double inlier_ratio) const;
+    bool AllowRecovery(double rotation_deg,double inlier_ratio,int reference_age) const;
+    bool NeedsFallback(bool pose_valid,int inliers,double ratio,double rotation_deg,double translation_m) const;
     static bool IsStatic(const std::vector<double>& residuals,double threshold=0.03);
     bool IsAnomaly(double e3d,double edepth) const;
     Result FilterDynamicKeyPoints(const cv::Mat& gray,const cv::Mat& depth,

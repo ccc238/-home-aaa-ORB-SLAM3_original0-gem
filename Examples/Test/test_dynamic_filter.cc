@@ -58,8 +58,13 @@ int main() {
     cv::Mat ref_prior=cv::Mat::zeros(d.size(),CV_8U);ref_prior(cv::Rect(310,230,20,20)).setTo(255);
     Check(!DynamicFilter::DepthResidual(cv::Vec3d(0,0,1.5),cv::Matx44d::eye(),K,d,ed,ref_prior)&&!std::isfinite(ed),"reference prior must exempt projected point");
     Check(filter.AllowDepthGrowth(4.0,0.50)&&!filter.AllowDepthGrowth(4.001,1)&&!filter.AllowDepthGrowth(0,0.499),"growth rotation/inlier gates");
-    Check(filter.AllowRecovery(3.0,0.60)&&!filter.AllowRecovery(3.001,1)&&!filter.AllowRecovery(0,0.599),"recovery rotation/inlier gates");
-    Check(!filter.AllowDepthGrowth(NAN,1)&&!filter.AllowRecovery(0,NAN),"nonfinite confidence gates");
+    Check(filter.AllowRecovery(3.0,0.60,4)&&!filter.AllowRecovery(3.001,1,4)&&!filter.AllowRecovery(0,0.599,4),"recovery rotation/inlier gates");
+    Check(!filter.NeedsFallback(true,55,.55,3.5,.15),"large unknown object ratio .55 must retain long reference");
+    Check(filter.NeedsFallback(true,35,.35,3.5,.15),"ratio .35 must fallback");
+    Check(!filter.NeedsFallback(true,30,.40,4.0,.18),"inclusive fallback boundaries");
+    Check(filter.NeedsFallback(true,29,.55,0,0)&&filter.NeedsFallback(true,55,.55,4.001,0)&&filter.NeedsFallback(true,55,.55,0,.18001),"fallback count rotation translation limits");
+    for(int age:{1,3,4,5}) Check((filter.AllowRecovery(0,1,age)&&DynamicFilter::IsStatic(std::vector<double>(8,.01)))==(age>=4),"recovery minimum reference age");
+    Check(!filter.AllowDepthGrowth(NAN,1)&&!filter.AllowRecovery(0,NAN,4),"nonfinite confidence gates");
     cv::Matx44d clamped=cv::Matx44d::eye();clamped(0,0)+=1e-12;
     Check(DynamicFilter::RotationDegrees(clamped)==0,"rotation acos clamp");
     std::cout<<"Direction, rotation, invalid-depth/bounds, recovery boundaries PASS\n";
@@ -103,7 +108,7 @@ int main() {
     }
     Check(selected.pre_reference_age==3&&selected.pre_reference_translation_m<=0.12,"translation preselection must shrink baseline");
     Check(selected.reference_trials==1&&!selected.reference_fallback,"pose preselection must not repeat unnecessary LK/PnP");
-    Check(filter.MergeInstance(51,100)&&!filter.MergeInstance(50,100)&&!filter.MergeInstance(49,100),"strict 0.50 instance merge boundary");
+    Check(filter.MergeInstance(31,100)&&!filter.MergeInstance(30,100)&&!filter.MergeInstance(29,100),"strict 0.30 instance merge boundary");
     cv::Mat reliable=cv::Mat::zeros(10,10,CV_8U);reliable.at<uchar>(9,9)=255;
     for(int count:{22,35,36}) {
         DynamicFilter::Result guarded;guarded.unknown_mask=cv::Mat::zeros(10,10,CV_8U);
@@ -113,7 +118,7 @@ int main() {
         Check(cv::countNonZero(guarded.unknown_mask)==(count>35?0:count),"unknown mask guard retention");
         if(count>35) Check(cv::countNonZero(guarded.final_mask)==1&&guarded.final_mask.at<uchar>(9,9)&&guarded.recovered_objects==0,"guard must restore reliable prior despite recovery");
     }
-    std::cout<<"Pose preselection, bounded LK/PnP, mask sanity guard and 0.50 merge PASS\n";
+    std::cout<<"Pose preselection, bounded LK/PnP, mask sanity guard and 0.30 merge PASS\n";
     ORB_SLAM3::SegObject person;person.class_id=0;person.confidence=1;person.bbox=cv::Rect(180,140,240,200);person.is_prior_dynamic=true;
     person.mask=cv::Mat::zeros(gray.size(),CV_8U);person.mask(cv::Rect(180,140,240,200)).setTo(255);
     DynamicFilter::Config recovery;recovery.enable_recovery=true;
@@ -121,7 +126,12 @@ int main() {
     auto first=Run(recover,gray,metric,keys,{person},cv::Mat(K),cv::Mat(),1.0);
     Check(cv::countNonZero(first.final_mask)>0,"first-frame semantic protection");
     auto second=Run(recover,gray,metric,keys,{person},cv::Mat(K),cv::Mat(),1.033);
-    Check(second.pose_valid&&second.recovered_objects==1&&second.recovered_features>0&&cv::countNonZero(second.final_mask)==0,"stationary recovery pipeline");
+    Check(second.pose_valid&&!second.recovery_allowed&&second.recovered_objects==0,"short baseline must preserve prior");
+    Run(recover,gray,metric,keys,{person},cv::Mat(K),cv::Mat(),1.066);
+    auto third=Run(recover,gray,metric,keys,{person},cv::Mat(K),cv::Mat(),1.099);
+    Check(!third.recovery_allowed&&third.recovered_objects==0,"age3 must preserve prior");
+    second=Run(recover,gray,metric,keys,{person},cv::Mat(K),cv::Mat(),1.132);
+    Check(second.reference_age==4&&second.pose_valid&&second.recovered_objects==1&&second.recovered_features>0&&cv::countNonZero(second.final_mask)==0,"stationary recovery pipeline");
     recovery.enable_recovery=false;DynamicFilter no_recover(recovery);
     Run(no_recover,gray,metric,keys,{person},cv::Mat(K),cv::Mat(),1.0);
     auto kept=Run(no_recover,gray,metric,keys,{person},cv::Mat(K),cv::Mat(),1.033);
@@ -160,7 +170,7 @@ int main() {
         Check(long_result.reference_frame_id==static_cast<uint64_t>(std::max(0,t-5)),"stride5 reference/warm-up index");
         Check(long_result.reference_age==std::min(t,5),"reference age");
         if(t==5) {
-            Check(single_result.recovered_objects==1,"single-frame slow object recovery control");
+            Check(single_result.recovered_objects==0&&!single_result.recovery_allowed,"single-frame slow object minimum recovery age guard");
             Check(long_result.pose_valid&&long_result.recovered_objects==0,"stride5 must reject slowly moving prior object");
             Check(long_result.instance_motion.at(0).median_e3d>0.08,"five-frame motion must cross 0.08m");
             Check(stationary_result.recovered_objects==1,"stride5 must recover stationary instance");

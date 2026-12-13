@@ -26,13 +26,13 @@ bool MaskAt(const cv::Mat& m,const cv::Point2f& p) {
 }
 }
 DynamicFilter::DynamicFilter(const Config& config): config_(config) {
-    if(config_.ref_frame_stride<1 || config_.depth_grow_downsample<1 || config_.depth_grow_max_radius<1)
+    if(config_.ref_frame_stride<1 || config_.min_rec_ref_age<1 || config_.depth_grow_downsample<1 || config_.depth_grow_max_radius<1)
         throw std::invalid_argument("DynamicFilter stride, depth sampling and growth radius must be positive");
     for(double value:{config_.max_pre_ref_rot_deg,config_.max_ref_rot_deg,config_.max_grow_rot_deg,config_.max_rec_rot_deg})
         if(!std::isfinite(value)||value<=0||value>180) throw std::invalid_argument("DynamicFilter rotation limits must be in (0,180]");
     for(double value:{config_.max_pre_ref_trans_m,config_.max_ref_trans_m})
         if(!std::isfinite(value)||value<=0) throw std::invalid_argument("Invalid reference translation threshold");
-    for(double value:{config_.max_unknown_mask_ratio,config_.unknown_instance_merge_ratio})
+    for(double value:{config_.max_unknown_mask_ratio,config_.unknown_instance_merge_ratio,config_.fallback_pnp_inlier_ratio})
         if(!std::isfinite(value)||value<=0||value>1) throw std::invalid_argument("Invalid dynamic mask ratio");
 }
 bool DynamicFilter::ValidDepth(double d) { return std::isfinite(d)&&d>=0.2&&d<=6.0; }
@@ -74,8 +74,13 @@ double DynamicFilter::RotationDegrees(const cv::Matx44d& Tcr) {
 bool DynamicFilter::AllowDepthGrowth(double rotation,double ratio) const {
     return std::isfinite(rotation)&&std::isfinite(ratio)&&rotation<=config_.max_grow_rot_deg&&ratio>=0.50;
 }
-bool DynamicFilter::AllowRecovery(double rotation,double ratio) const {
-    return std::isfinite(rotation)&&std::isfinite(ratio)&&rotation<=config_.max_rec_rot_deg&&ratio>=0.60;
+bool DynamicFilter::AllowRecovery(double rotation,double ratio,int age) const {
+    return std::isfinite(rotation)&&std::isfinite(ratio)&&rotation<=config_.max_rec_rot_deg&&ratio>=0.60&&age>=config_.min_rec_ref_age;
+}
+bool DynamicFilter::NeedsFallback(bool valid,int inliers,double ratio,double rotation,double translation) const {
+    return !valid||inliers<30||!std::isfinite(ratio)||ratio<config_.fallback_pnp_inlier_ratio||
+        !std::isfinite(rotation)||rotation>config_.max_ref_rot_deg||
+        !std::isfinite(translation)||translation>config_.max_ref_trans_m;
 }
 bool DynamicFilter::IsStatic(const std::vector<double>& residuals,double threshold) {
     std::vector<double> r;
@@ -239,8 +244,9 @@ DynamicFilter::Result DynamicFilter::FilterDynamicKeyPoints(const cv::Mat& gray,
                 result.pnp_inlier_ratio=double(result.pose_inliers)/result.pnp_candidates;
                 result.reference_translation_m=cv::norm(cv::Vec3d(result.Tcr(0,3),result.Tcr(1,3),result.Tcr(2,3)));
             }
-            const bool degraded=!result.pose_valid||result.pnp_inlier_ratio<0.65||
-                result.reference_rotation_deg>config_.max_ref_rot_deg||result.reference_translation_m>config_.max_ref_trans_m;
+            if(attempt==0) result.initial_pnp_inlier_ratio=result.pnp_inlier_ratio;
+            const bool degraded=NeedsFallback(result.pose_valid,result.pose_inliers,result.pnp_inlier_ratio,
+                result.reference_rotation_deg,result.reference_translation_m);
             if(!degraded||selected==history_.size()-1) break;
             selected=history_.size()-1;result.reference_fallback=true;
         }
@@ -249,7 +255,7 @@ DynamicFilter::Result DynamicFilter::FilterDynamicKeyPoints(const cv::Mat& gray,
         result.reference_age=int(result.frame_id-reference.id);
         result.reference_dt=timestamp-reference.timestamp;
         result.depth_grow_allowed=result.pose_valid&&AllowDepthGrowth(result.reference_rotation_deg,result.pnp_inlier_ratio);
-        result.recovery_allowed=result.pose_valid&&AllowRecovery(result.reference_rotation_deg,result.pnp_inlier_ratio);
+        result.recovery_allowed=result.pose_valid&&AllowRecovery(result.reference_rotation_deg,result.pnp_inlier_ratio,result.reference_age);
         if(result.pose_valid) {
             std::vector<double> e3(current.size(),invalid),ed(current.size(),invalid);
             int valid[192]={},abnormal[192]={};
